@@ -88,3 +88,58 @@ def update_record_field(worksheet_name, row_number, field, value):
             f"Column '{field}' was not found in worksheet '{worksheet_name}'."
         )
     ws.update_cell(int(row_number), headers.index(field_name) + 1, value)
+
+
+def ensure_headers(worksheet_name, required_headers):
+    """Ensure a worksheet has the required header columns without deleting data."""
+    try:
+        ws = get_worksheet(worksheet_name)
+    except Exception:
+        ws = get_spreadsheet().add_worksheet(title=worksheet_name, rows=1000, cols=max(20, len(required_headers)))
+    headers = [str(x).strip() for x in ws.row_values(1)]
+    if not headers:
+        ws.update('A1', [required_headers])
+        return ws, required_headers
+    missing = [h for h in required_headers if h.lower() not in {x.lower() for x in headers}]
+    if missing:
+        start = len(headers) + 1
+        ws.update_cell(1, start, missing[0])
+        for offset, header in enumerate(missing[1:], start=1):
+            ws.update_cell(1, start + offset, header)
+        headers.extend(missing)
+    return ws, headers
+
+def append_record(worksheet_name, record, required_headers=None):
+    ws, headers = ensure_headers(worksheet_name, required_headers or list(record.keys()))
+    row = [record.get(h, '') for h in headers]
+    ws.append_row(row, value_input_option='USER_ENTERED')
+    return len(ws.get_all_values())
+
+def list_records(worksheet_name):
+    ws = get_worksheet(worksheet_name)
+    values = ws.get_all_values()
+    if not values:
+        return []
+    headers = [str(x).strip().lower() for x in values[0]]
+    result = []
+    for row_number, row in enumerate(values[1:], start=2):
+        if not any(str(v).strip() for v in row):
+            continue
+        padded = row + [''] * max(0, len(headers)-len(row))
+        item = {headers[i]: padded[i] for i in range(len(headers))}
+        item['_row_number'] = row_number
+        result.append(item)
+    return result
+
+def update_record(worksheet_name, row_number, values):
+    ws = get_worksheet(worksheet_name)
+    headers = [str(x).strip().lower() for x in ws.row_values(1)]
+    for key, value in values.items():
+        key = key.lower()
+        if key not in headers:
+            ws.update_cell(1, len(headers)+1, key)
+            headers.append(key)
+        ws.update_cell(int(row_number), headers.index(key)+1, value)
+
+def delete_record(worksheet_name, row_number):
+    get_worksheet(worksheet_name).delete_rows(int(row_number))
