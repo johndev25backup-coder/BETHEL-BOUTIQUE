@@ -70,13 +70,8 @@ def staff_login():
         session["staff_role"] = role
         session["authenticated"] = True
 
-        response_staff = {
-            "id": session["staff_id"],
-            "email": email,
-            "name": session["staff_name"],
-            "role": role.lower(),
-        }
-        return jsonify({"success": True, "message": "Login successful.", "password_upgraded": upgraded, "staff": response_staff, **response_staff}), 200
+        identity = {"id": session["staff_id"], "email": email, "name": session["staff_name"], "role": role.lower()}
+        return jsonify({"success": True, "message": "Login successful.", "password_upgraded": upgraded, "staff": identity, **identity}), 200
     except Exception:
         return jsonify({"success": False, "message": "Login service is temporarily unavailable. Check server logs."}), 500
 
