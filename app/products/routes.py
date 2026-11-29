@@ -1,13 +1,27 @@
 """Google Sheets-backed product catalog API."""
 import json
+import os
 import secrets
+import uuid
 
-from flask import Blueprint, jsonify, request, session
+import requests
+from flask import Blueprint, current_app, jsonify, request, session
+from google.auth.transport.requests import Request as GoogleAuthRequest
+from google.oauth2.service_account import Credentials
+from werkzeug.utils import secure_filename
 
-from app.sheets_db import append_record, list_records, update_record
+from app.sheets_db import append_record, list_records
 
 products_bp = Blueprint("products", __name__, url_prefix="/api/products")
 MAX_BATCH_SIZE = 50
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+MAX_PHOTOS_PER_PRODUCT = 5
+ALLOWED_PHOTO_TYPES = {
+    "image/jpeg": {"jpg", "jpeg"},
+    "image/png": {"png"},
+    "image/webp": {"webp"},
+    "image/gif": {"gif"},
+}
 PRODUCT_HEADERS = [
     "id", "name", "sku", "barcode", "category", "price", "size", "colour",
     "age_range", "stock_qty", "description", "photo_urls", "sale_amount",
@@ -76,6 +90,106 @@ def _normalize_product(data):
         "is_active": _clean_text(data.get("is_active") or "TRUE").upper(),
         "created_at": _clean_text(data.get("created_at")),
     }
+
+
+def _drive_credentials():
+    raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not raw:
+        raise RuntimeError("Google Drive uploads are not configured.")
+    info = json.loads(raw)
+    if isinstance(info.get("private_key"), str):
+        info["private_key"] = info["private_key"].replace("\\n", "\n")
+    credentials = Credentials.from_service_account_info(
+        info,
+        scopes=["https://www.googleapis.com/auth/drive"],
+    )
+    credentials.refresh(GoogleAuthRequest())
+    return credentials
+
+
+def _upload_photo_to_drive(photo, credentials):
+    original_name = secure_filename(photo.filename or "")
+    if not original_name:
+        raise ValueError("Photo filename is invalid.")
+
+    content_type = (photo.mimetype or "").lower()
+    extension = original_name.rsplit(".", 1)[-1].lower() if "." in original_name else ""
+    if content_type not in ALLOWED_PHOTO_TYPES or extension not in ALLOWED_PHOTO_TYPES[content_type]:
+        raise ValueError("Upload JPG, PNG, WEBP, or GIF product photos.")
+
+    content = photo.read(MAX_PHOTO_BYTES + 1)
+    if not content:
+        raise ValueError("The uploaded photo is empty.")
+    if len(content) > MAX_PHOTO_BYTES:
+        raise ValueError("Each product photo must be 5 MB or smaller.")
+
+    boundary = "bethel_" + uuid.uuid4().hex
+    metadata = {"name": f"{uuid.uuid4().hex}_{original_name}"}
+    folder_id = os.environ.get("GOOGLE_DRIVE_UPLOAD_FOLDER_ID", "").strip()
+    if folder_id:
+        metadata["parents"] = [folder_id]
+
+    body = (
+        f"--{boundary}\r\n"
+        "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+        + json.dumps(metadata)
+        + f"\r\n--{boundary}\r\n"
+        f"Content-Type: {content_type}\r\n\r\n"
+    ).encode("utf-8") + content + f"\r\n--{boundary}--".encode("utf-8")
+
+    response = requests.post(
+        "https://www.googleapis.com/upload/drive/v3/files",
+        params={"uploadType": "multipart", "fields": "id"},
+        headers={
+            "Authorization": f"Bearer {credentials.token}",
+            "Content-Type": f"multipart/related; boundary={boundary}",
+        },
+        data=body,
+        timeout=25,
+    )
+    if not response.ok:
+        current_app.logger.error("Google Drive photo upload failed: %s", response.status_code)
+        raise RuntimeError("Photo storage service could not save the image.")
+
+    file_id = response.json().get("id")
+    if not file_id:
+        raise RuntimeError("Photo storage service returned no file ID.")
+
+    permission_response = requests.post(
+        f"https://www.googleapis.com/drive/v3/files/{file_id}/permissions",
+        params={"fields": "id"},
+        headers={"Authorization": f"Bearer {credentials.token}"},
+        json={"type": "anyone", "role": "reader"},
+        timeout=15,
+    )
+    if not permission_response.ok:
+        current_app.logger.error("Google Drive photo permission setup failed: %s", permission_response.status_code)
+        raise RuntimeError("Photo was stored but could not be made visible to the shop.")
+
+    return f"https://drive.google.com/uc?export=view&id={file_id}"
+
+
+@products_bp.post("/upload", strict_slashes=False)
+def upload_product_photo():
+    if not _staff_required():
+        return jsonify({"error": "Staff login required to upload product photos."}), 401
+
+    photos = [photo for photo in request.files.getlist("photos") if photo and photo.filename]
+    if not photos:
+        return jsonify({"error": "Select at least one product photo."}), 400
+    if len(photos) > MAX_PHOTOS_PER_PRODUCT:
+        return jsonify({"error": f"Upload no more than {MAX_PHOTOS_PER_PRODUCT} photos per product."}), 400
+
+    try:
+        credentials = _drive_credentials()
+        urls = [_upload_photo_to_drive(photo, credentials) for photo in photos]
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except (RuntimeError, requests.RequestException, json.JSONDecodeError) as exc:
+        current_app.logger.warning("Product photo upload failed: %s", exc)
+        return jsonify({"error": str(exc) if isinstance(exc, RuntimeError) else "Photo storage is temporarily unavailable."}), 503
+
+    return jsonify({"urls": urls, "url": urls[0]}), 201
 
 
 def _product_response(row):
