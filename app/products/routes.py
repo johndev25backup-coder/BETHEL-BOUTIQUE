@@ -1,403 +1,209 @@
-import os
-import math
-from uuid import uuid4
+"""Google Sheets-backed product catalog API."""
+import json
+import secrets
 
-from flask import Blueprint, current_app, jsonify, request
-from flask_login import current_user
-from sqlalchemy.exc import IntegrityError
-from werkzeug.utils import secure_filename
+from flask import Blueprint, jsonify, request, session
 
-from app.decorators import login_required_json, role_required
-from app.extensions import db
-from app.models import (
-    Category,
-    DiscountRule,
-    Order,
-    OrderItem,
-    OrderStatus,
-    Product,
-    ProductImage,
-    ProductRating,
-    ProductVariant,
-    ProductBatchRequest,
-    ProductSubmission,
-    StockLedgerEntry,
-    UserRole,
-)
+from app.sheets_db import append_record, list_records, update_record
 
 products_bp = Blueprint("products", __name__, url_prefix="/api/products")
-ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "gif"}
-ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
-MAX_PRODUCT_BATCH_SIZE = 50
+MAX_BATCH_SIZE = 50
+PRODUCT_HEADERS = [
+    "id", "name", "sku", "barcode", "category", "price", "size", "colour",
+    "age_range", "stock_qty", "description", "photo_urls", "sale_amount",
+    "is_active", "created_at",
+]
 
 
-@products_bp.route("/upload", methods=["POST"])
-@role_required(UserRole.STAFF, UserRole.OWNER)
-def upload_product_photo():
-    photos = request.files.getlist("photos") or request.files.getlist("photo")
-    if not photos or not any(photo.filename for photo in photos):
-        return jsonify({"error": "at least one photo is required"}), 400
-    urls = []
-    for photo in photos:
-        extension = os.path.splitext(photo.filename)[1].lower().lstrip(".")
-        if extension not in ALLOWED_IMAGE_EXTENSIONS or photo.mimetype not in ALLOWED_IMAGE_TYPES:
-            return jsonify({"error": "upload JPG, PNG, WEBP, or GIF images"}), 400
-        safe_name = secure_filename(photo.filename)
-        if not safe_name:
-            return jsonify({"error": "invalid filename"}), 400
-        filename = f"{uuid4().hex}_{safe_name}"
-        photo.save(os.path.join(current_app.config["UPLOAD_FOLDER"], filename))
-        urls.append(f"/uploads/{filename}")
-    return jsonify({"urls": urls, "url": urls[0]}), 201
+def _staff_required():
+    return bool(session.get("authenticated") and session.get("staff_role") in {"STAFF", "OWNER"})
 
 
-def _normalize_product_data(data):
+def _owner_required():
+    return bool(session.get("authenticated") and session.get("staff_role") == "OWNER")
+
+
+def _clean_text(value):
+    return str(value or "").strip()
+
+
+def _float(value, field="price", allow_zero=True):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{field} must be a number")
+    if number < 0 and allow_zero:
+        raise ValueError(f"{field} cannot be negative")
+    if number <= 0 and not allow_zero:
+        raise ValueError(f"{field} must be greater than zero")
+    return number
+
+
+def _normalize_product(data):
     if not isinstance(data, dict):
         raise ValueError("each product must be an object")
-    name = (data.get("name") or "").strip()
-    sku = (data.get("sku") or "").strip()
-    if not name or not sku or data.get("price") is None:
-        raise ValueError("name, sku and price are required")
-    try:
-        price = float(data["price"])
-        if price <= 0 or not math.isfinite(price):
-            raise ValueError
-    except (TypeError, ValueError):
-        raise ValueError("price must be a positive number")
-    try:
-        stock_qty = int(data.get("stock_qty") or 0)
-        if stock_qty < 0:
-            raise ValueError
-    except (TypeError, ValueError):
-        raise ValueError("stock_qty must be a non-negative whole number")
+    name = _clean_text(data.get("name"))
+    sku = _clean_text(data.get("sku") or data.get("barcode"))
+    if not name:
+        raise ValueError("product name is required")
+    if not sku:
+        raise ValueError("SKU or barcode is required")
+
+    price = _float(data.get("price", 0), "price", allow_zero=False)
+    stock_qty = int(_float(data.get("stock_qty", 0), "stock_qty"))
+    sale_amount = _float(data.get("sale_amount", 0), "sale_amount")
+
+    image_urls = data.get("image_urls") or data.get("photo_urls") or []
+    if isinstance(image_urls, str):
+        image_urls = [item.strip() for item in image_urls.split(",") if item.strip()]
+    if not isinstance(image_urls, list):
+        image_urls = []
+
     return {
-        **data,
+        "id": _clean_text(data.get("id")) or secrets.token_hex(8),
         "name": name,
         "sku": sku,
-        "barcode": (data.get("barcode") or "").strip() or None,
-        "category": (data.get("category") or "General").strip() or "General",
+        "barcode": _clean_text(data.get("barcode")) or sku,
+        "category": _clean_text(data.get("category")) or "General",
         "price": price,
+        "size": _clean_text(data.get("size")),
+        "colour": _clean_text(data.get("colour")),
+        "age_range": _clean_text(data.get("age_range")),
         "stock_qty": stock_qty,
+        "description": _clean_text(data.get("description")),
+        "photo_urls": json.dumps(image_urls),
+        "sale_amount": sale_amount,
+        "is_active": _clean_text(data.get("is_active") or "TRUE").upper(),
+        "created_at": _clean_text(data.get("created_at")),
     }
 
 
-def _create_product_from_data(data, stock_user_id):
-    data = _normalize_product_data(data)
-    name = data["name"]
-    sku = data["sku"]
-    price = data["price"]
-    category = Category.query.filter_by(name=data["category"]).first()
-    if category is None:
-        category = Category(name=data["category"], variant_schema={})
-        db.session.add(category)
-        db.session.flush()
-    product = Product(
-        category_id=category.id,
-        name=name,
-        description=(data.get("description") or "").strip() or None,
-        base_price=price,
-    )
-    db.session.add(product)
-    db.session.flush()
-    variant = ProductVariant(
-        product_id=product.id,
-        sku=sku,
-        barcode=data.get("barcode"),
-        size=(data.get("size") or "").strip() or None,
-        colour=(data.get("colour") or "").strip() or None,
-        age_range=(data.get("age_range") or "").strip() or None,
-        price_override=price,
-    )
-    db.session.add(variant)
-    db.session.flush()
-    image_urls = data.get("image_urls") or ([data.get("image_url")] if data.get("image_url") else [])
-    for index, image_url in enumerate(image_urls):
-        image_url = (image_url or "").strip()
-        if image_url:
-            db.session.add(ProductImage(product_id=product.id, url=image_url, is_primary=index == 0))
-    stock = data["stock_qty"]
-    if stock:
-        db.session.add(StockLedgerEntry(
-            variant_id=variant.id, quantity_change=stock, reason="restock",
-            reference_type="manual", staff_user_id=stock_user_id, notes="Initial product stock",
-        ))
-    return product
-
-
-@products_bp.route("", methods=["POST"])
-@role_required(UserRole.OWNER)
-def create_product():
-    data = request.get_json(silent=True) or {}
+def _product_response(row):
     try:
-        product = _create_product_from_data(data, current_user.id)
-    except ValueError as exc:
-        db.session.rollback()
-        return jsonify({"error": str(exc)}), 400
-    db.session.commit()
-    return jsonify({"id": product.id, "message": "product created"}), 201
+        photo_urls = json.loads(row.get("photo_urls") or "[]")
+    except (TypeError, json.JSONDecodeError):
+        photo_urls = []
+    if not isinstance(photo_urls, list):
+        photo_urls = []
 
-
-def _validated_batch(data):
-    products = data.get("products") if isinstance(data, dict) else None
-    if not isinstance(products, list) or not products:
-        raise ValueError("products must be a non-empty list")
-    if len(products) > MAX_PRODUCT_BATCH_SIZE:
-        raise ValueError(f"a batch can contain at most {MAX_PRODUCT_BATCH_SIZE} products")
-    normalized = [_normalize_product_data(product) for product in products]
-    skus = [product["sku"] for product in normalized]
-    if len(set(skus)) != len(skus):
-        raise ValueError("each product in the batch must have a unique SKU")
-    existing = ProductVariant.query.filter(ProductVariant.sku.in_(skus)).first()
-    if existing:
-        raise ValueError(f"SKU already exists: {existing.sku}")
-    return normalized
-
-
-def _batch_receipt(batch_id, operation):
-    if not isinstance(batch_id, str) or not batch_id.strip() or len(batch_id) > 64:
-        raise ValueError("batch_id is required")
-    receipt = ProductBatchRequest.query.filter_by(actor_id=current_user.id, batch_id=batch_id).first()
-    if receipt and receipt.operation != operation:
-        return None, (jsonify({"error": "batch_id was already used for another operation"}), 409)
-    return receipt, None
-
-
-@products_bp.route("/batch", methods=["POST"])
-@role_required(UserRole.OWNER)
-def create_products_batch():
-    data = request.get_json(silent=True) or {}
-    try:
-        receipt, error = _batch_receipt(data.get("batch_id"), "publish")
-        if error:
-            return error
-        if receipt:
-            return jsonify(receipt.response_data), 201
-        products_data = _validated_batch(data)
-        products = [_create_product_from_data(data, current_user.id) for data in products_data]
-        response_data = {"ids": [product.id for product in products], "created": len(products)}
-        db.session.add(ProductBatchRequest(
-            actor_id=current_user.id, batch_id=data["batch_id"], operation="publish", response_data=response_data,
-        ))
-        db.session.commit()
-    except ValueError as exc:
-        db.session.rollback()
-        return jsonify({"error": str(exc)}), 400
-    except IntegrityError:
-        db.session.rollback()
-        receipt = ProductBatchRequest.query.filter_by(actor_id=current_user.id, batch_id=data.get("batch_id")).first()
-        if receipt and receipt.operation == "publish":
-            return jsonify(receipt.response_data), 201
-        return jsonify({"error": "a product SKU already exists"}), 409
-    return jsonify(response_data), 201
-
-
-@products_bp.route("/submissions", methods=["POST"])
-@role_required(UserRole.STAFF, UserRole.OWNER)
-def submit_product():
-    data = request.get_json(silent=True) or {}
-    try:
-        data = _normalize_product_data(data)
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    submission = ProductSubmission(
-        submitted_by=current_user.id,
-        payload=data,
-    )
-    db.session.add(submission)
-    db.session.commit()
-    return jsonify({"id": submission.id, "message": "product submitted for super admin approval"}), 201
-
-
-@products_bp.route("/submissions/batch", methods=["POST"])
-@role_required(UserRole.STAFF, UserRole.OWNER)
-def submit_products_batch():
-    data = request.get_json(silent=True) or {}
-    try:
-        receipt, error = _batch_receipt(data.get("batch_id"), "submit")
-        if error:
-            return error
-        if receipt:
-            return jsonify(receipt.response_data), 201
-        products_data = _validated_batch(data)
-        submissions = [ProductSubmission(submitted_by=current_user.id, payload=data) for data in products_data]
-        db.session.add_all(submissions)
-        response_data = {"ids": [submission.id for submission in submissions], "submitted": len(submissions)}
-        db.session.add(ProductBatchRequest(
-            actor_id=current_user.id, batch_id=data["batch_id"], operation="submit", response_data=response_data,
-        ))
-        db.session.commit()
-    except ValueError as exc:
-        db.session.rollback()
-        return jsonify({"error": str(exc)}), 400
-    except IntegrityError:
-        db.session.rollback()
-        receipt = ProductBatchRequest.query.filter_by(actor_id=current_user.id, batch_id=data.get("batch_id")).first()
-        if receipt and receipt.operation == "submit":
-            return jsonify(receipt.response_data), 201
-        return jsonify({"error": "batch request could not be saved"}), 409
-    return jsonify(response_data), 201
-
-
-def _variant_to_dict(variant: ProductVariant):
+    price = float(row.get("price") or 0)
+    sale_amount = float(row.get("sale_amount") or 0)
+    stock_qty = int(float(row.get("stock_qty") or 0))
     return {
-        "id": variant.id,
-        "sku": variant.sku,
-        "barcode": variant.barcode,
-        "size": variant.size,
-        "colour": variant.colour,
-        "age_range": variant.age_range,
-        "price": float(variant.effective_price),
-        "available_stock": variant.available_stock,
+        "id": row.get("id") or str(row.get("_row_number", "")),
+        "name": row.get("name", ""),
+        "sku": row.get("sku", ""),
+        "barcode": row.get("barcode", "") or row.get("sku", ""),
+        "category": row.get("category", "General") or "General",
+        "price": price,
+        "size": row.get("size", ""),
+        "colour": row.get("colour", ""),
+        "age_range": row.get("age_range", ""),
+        "stock_qty": stock_qty,
+        "available_stock": stock_qty,
+        "description": row.get("description", ""),
+        "images": photo_urls,
+        "photo_urls": photo_urls,
+        "sale_amount": sale_amount,
+        "on_sale": sale_amount > 0,
+        "is_active": str(row.get("is_active", "TRUE")).upper() not in {"FALSE", "0", "NO"},
     }
 
 
-def _product_to_dict(product: Product):
-    ratings = product.ratings
-    return {
-        "id": product.id,
-        "name": product.name,
-        "description": product.description,
-        "category": product.category.name,
-        "base_price": float(product.base_price),
-        "images": [img.url for img in product.images],
-        "rating": {
-            "average": round(sum(r.rating for r in ratings) / len(ratings), 1) if ratings else 0,
-            "count": len(ratings),
-        },
-        "variants": [_variant_to_dict(v) for v in product.variants],
-    }
-
-
-@products_bp.route("/<int:product_id>/ratings", methods=["POST"])
-@login_required_json
-def rate_product(product_id):
-    product = Product.query.get_or_404(product_id)
-    if current_user.role != UserRole.CLIENT:
-        return jsonify({"error": "only clients can rate products"}), 403
-
-    purchased_variant_ids = db.session.query(ProductVariant.id).filter_by(product_id=product.id)
-    has_purchased_product = (
-        db.session.query(OrderItem.id)
-        .join(Order, Order.id == OrderItem.order_id)
-        .filter(
-            Order.client_id == current_user.id,
-            OrderItem.variant_id.in_(purchased_variant_ids),
-            Order.status.in_(
-                {
-                    OrderStatus.PAID,
-                    OrderStatus.PROCESSING,
-                    OrderStatus.PACKED,
-                    OrderStatus.OUT_FOR_DELIVERY,
-                    OrderStatus.DELIVERED,
-                    OrderStatus.COMPLETED,
-                }
-            ),
-        )
-        .first()
-        is not None
-    )
-    if not has_purchased_product:
-        return jsonify({"error": "you can only rate products you have purchased"}), 403
-
-    data = request.get_json(silent=True) or {}
-    try:
-        rating = int(data.get("rating"))
-    except (TypeError, ValueError):
-        return jsonify({"error": "rating must be an integer from 1 to 5"}), 400
-    if rating < 1 or rating > 5:
-        return jsonify({"error": "rating must be from 1 to 5"}), 400
-    existing = ProductRating.query.filter_by(product_id=product.id, user_id=current_user.id).first()
-    if existing:
-        existing.rating = rating
-        existing.comment = (data.get("comment") or "").strip() or None
-    else:
-        db.session.add(ProductRating(
-            product_id=product.id,
-            user_id=current_user.id,
-            rating=rating,
-            comment=(data.get("comment") or "").strip() or None,
-        ))
-    db.session.commit()
-    return jsonify(_product_to_dict(product)["rating"]), 200
-
-
-@products_bp.route("", methods=["GET"])
+@products_bp.get("", strict_slashes=False)
 def list_products():
-    """
-    Public, read-only catalog listing. Supports the filter/search/sort
-    behaviour described in the spec. This route is intentionally
-    unauthenticated (anyone can browse) - only cart/checkout require login.
-    """
-    query = Product.query.filter_by(is_active=True)
+    try:
+        rows = list_records("Products")
+    except Exception:
+        rows = []
 
-    category_name = request.args.get("category")
-    if category_name:
-        query = query.join(Category).filter(Category.name == category_name)
+    search = _clean_text(request.args.get("q")).lower()
+    category = _clean_text(request.args.get("category"))
+    sort = _clean_text(request.args.get("sort", "newest")).lower()
+    products = []
+    for row in rows:
+        product = _product_response(row)
+        if not product["is_active"]:
+            continue
+        if search and search not in product["name"].lower() and search not in product["sku"].lower():
+            continue
+        if category and category.lower() != product["category"].lower():
+            continue
+        products.append(product)
 
-    keyword = request.args.get("q")
-    if keyword:
-        like_pattern = f"%{keyword}%"
-        # .ilike() is parameterized by SQLAlchemy - the keyword is bound as
-        # data, never concatenated into the SQL string.
-        query = query.filter(Product.name.ilike(like_pattern))
-
-    min_price = request.args.get("min_price", type=float)
-    max_price = request.args.get("max_price", type=float)
-    if min_price is not None:
-        query = query.filter(Product.base_price >= min_price)
-    if max_price is not None:
-        query = query.filter(Product.base_price <= max_price)
-
-    sort = request.args.get("sort", "newest")
     if sort == "price_low_high":
-        query = query.order_by(Product.base_price.asc())
+        products.sort(key=lambda item: item["price"])
     elif sort == "price_high_low":
-        query = query.order_by(Product.base_price.desc())
+        products.sort(key=lambda item: item["price"], reverse=True)
+    elif sort == "name":
+        products.sort(key=lambda item: item["name"].lower())
     else:
-        query = query.order_by(Product.created_at.desc())
-
-    products = query.limit(60).all()
-    return jsonify([_product_to_dict(p) for p in products]), 200
+        products.sort(key=lambda item: item["name"].lower())
+    return jsonify(products), 200
 
 
-@products_bp.route("/<int:product_id>", methods=["GET"])
-def get_product(product_id):
-    product = Product.query.get_or_404(product_id)
-    return jsonify(_product_to_dict(product)), 200
+@products_bp.post("", strict_slashes=False)
+def create_product():
+    if not _owner_required():
+        return jsonify({"error": "Owner access required."}), 403
+    try:
+        product = _normalize_product(request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    rows = list_records("Products")
+    sku = product["sku"].lower()
+    if any(str(row.get("sku", "")).strip().lower() == sku for row in rows):
+        return jsonify({"error": "A product with this SKU already exists."}), 409
+
+    append_record("Products", product, PRODUCT_HEADERS)
+    return jsonify({"success": True, "product": product}), 201
 
 
-@products_bp.route("/lookup", methods=["GET"])
-@role_required(UserRole.STAFF, UserRole.OWNER)
-def lookup_product_by_code():
-    code = (request.args.get("code") or "").strip()
+@products_bp.post("/batch", strict_slashes=False)
+def create_product_batch():
+    if not _owner_required():
+        return jsonify({"error": "Owner access required."}), 403
+
+    data = request.get_json(silent=True) or {}
+    items = data.get("products")
+    if not isinstance(items, list) or not items:
+        return jsonify({"error": "products must be a non-empty list"}), 400
+    if len(items) > MAX_BATCH_SIZE:
+        return jsonify({"error": f"a batch can contain at most {MAX_BATCH_SIZE} products"}), 400
+
+    try:
+        products = [_normalize_product(item) for item in items]
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    skus = [item["sku"].lower() for item in products]
+    if len(set(skus)) != len(skus):
+        return jsonify({"error": "Each product in the batch must have a unique SKU."}), 400
+
+    existing = list_records("Products")
+    existing_skus = {str(row.get("sku", "")).strip().lower() for row in existing}
+    duplicates = sorted(set(skus).intersection(existing_skus))
+    if duplicates:
+        return jsonify({"error": f"SKU already exists: {duplicates[0]}"}), 409
+
+    for product in products:
+        append_record("Products", product, PRODUCT_HEADERS)
+    return jsonify({"success": True, "created": len(products), "ids": [item["id"] for item in products]}), 201
+
+
+@products_bp.get("/lookup", strict_slashes=False)
+def lookup_product():
+    if not _staff_required():
+        return jsonify({"error": "Login required."}), 401
+    code = _clean_text(request.args.get("code") or request.args.get("barcode") or request.args.get("sku"))
     if not code:
-        return jsonify({"error": "code is required"}), 400
-    variant = ProductVariant.query.filter(
-        (ProductVariant.barcode == code) | (ProductVariant.sku == code)
-    ).first()
-    if not variant:
-        return jsonify({"error": "no product matches that barcode or SKU"}), 404
-    return jsonify({"product": _product_to_dict(variant.product), "variant": _variant_to_dict(variant)}), 200
+        return jsonify({"error": "Barcode or SKU is required."}), 400
 
-
-@products_bp.route("/on-sale", methods=["GET"])
-def list_on_sale():
-    """Surfaces items covered by an active discount rule (Section 7)."""
-    from datetime import datetime
-    now = datetime.utcnow()
-    active_rules = DiscountRule.query.filter(
-        DiscountRule.is_active.is_(True)
-    ).filter(
-        (DiscountRule.start_date.is_(None)) | (DiscountRule.start_date <= now)
-    ).filter(
-        (DiscountRule.end_date.is_(None)) | (DiscountRule.end_date >= now)
-    ).all()
-
-    category_ids = {r.category_id for r in active_rules if r.category_id}
-    if category_ids:
-        products = Product.query.filter(Product.category_id.in_(category_ids)).all()
-    else:
-        # A rule with no category = store-wide, so include everything active
-        products = Product.query.filter_by(is_active=True).all() if active_rules else []
-
-    return jsonify([_product_to_dict(p) for p in products]), 200
+    for row in list_records("Products"):
+        if code.lower() in {
+            str(row.get("barcode", "")).strip().lower(),
+            str(row.get("sku", "")).strip().lower(),
+        }:
+            return jsonify(_product_response(row)), 200
+    return jsonify({"error": "No product matches that barcode or SKU."}), 404

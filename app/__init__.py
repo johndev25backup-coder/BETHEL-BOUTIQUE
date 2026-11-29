@@ -1,5 +1,6 @@
 import os
 from flask import Flask, render_template, jsonify
+
 from app.config import Config
 from app.extensions import limiter, login_manager
 
@@ -28,8 +29,10 @@ def create_app(config_class=Config):
 
     from app.auth.routes import auth_bp
     from app.admin.routes import admin_bp
+    from app.products.routes import products_bp
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(products_bp)
 
     @app.get("/")
     def home():
@@ -37,17 +40,20 @@ def create_app(config_class=Config):
 
     @app.get("/health")
     def health():
-        return jsonify({
-            "success": True,
-            "application": "Bethel Boutique",
-            "message": "Backend is running."
-        }), 200
+        return jsonify({"success": True, "application": "Bethel Boutique", "message": "Backend is running."}), 200
+
+    @app.errorhandler(404)
+    def api_not_found(error):
+        from flask import request
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "API endpoint not found.", "path": request.path}), 404
+        return render_template("index.html")
 
     @app.after_request
     def security_headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Referrer-Policy"] = "strict-policy"
         response.headers["Cache-Control"] = "no-store"
         return response
 
