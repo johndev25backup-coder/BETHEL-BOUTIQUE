@@ -15,21 +15,25 @@ def _verify_and_upgrade_password(staff, supplied_password):
     if not stored:
         return False, False
 
-    # New records use Werkzeug's salted scrypt password hash.
+    # New records use Werkzeug's salted scrypt hash.
     if stored.startswith(("scrypt:", "pbkdf2:")):
         try:
             return check_password_hash(stored, supplied_password), False
         except (ValueError, TypeError):
             return False, False
 
-    # One-time migration for existing plaintext rows:
-    # verify without logging the password, then replace the cell with a salted hash.
+    # Migrate legacy plaintext rows after a successful, constant-time check.
     if hmac.compare_digest(stored.encode("utf-8"), supplied_password.encode("utf-8")):
         upgraded_hash = generate_password_hash(supplied_password, method="scrypt")
         update_record_field("Staff", staff["_row_number"], "password", upgraded_hash)
         return True, True
 
     return False, False
+
+
+def _normalized_role(staff):
+    role = str(staff.get("role", "STAFF")).strip().upper()
+    return "OWNER" if role == "ADMIN" else role
 
 
 @auth_bp.route("/staff-login", methods=["POST"])
@@ -41,7 +45,6 @@ def staff_login():
 
     email = str(data.get("email", "")).strip().lower()
     password = str(data.get("password", ""))
-
     if not email or not password:
         return jsonify({"success": False, "message": "Email and password are required."}), 400
     if len(email) > 254 or len(password) > 1024:
@@ -56,19 +59,20 @@ def staff_login():
         if not valid:
             return jsonify({"success": False, "message": "Invalid email or password."}), 401
 
-        role = str(staff.get("role", "STAFF")).strip().upper()
-        if str(staff.get("is_active", staff.get("active", "TRUE"))).strip().lower() in {"false", "0", "no", "inactive"}:
+        active = str(staff.get("is_active", staff.get("active", "TRUE"))).strip().lower()
+        if active in {"false", "0", "no", "inactive"}:
             return jsonify({"success": False, "message": "This account is inactive."}), 403
-        if role == "ADMIN":
-            role = "OWNER"
+
+        role = _normalized_role(staff)
         if role not in {"STAFF", "OWNER"}:
             return jsonify({"success": False, "message": "This account is not authorized."}), 403
 
-        # Staff sheet currently has no ID column, so use normalized email as session identifier.
+        # Clear any previous identity before establishing a fresh session.
         session.clear()
         session.permanent = True
-        session["staff_id"] = email
+        session["staff_id"] = str(staff.get("id") or email)
         session["staff_email"] = email
+        session["staff_name"] = str(staff.get("name", "")).strip() or email
         session["staff_role"] = role
         session["authenticated"] = True
 
@@ -76,11 +80,10 @@ def staff_login():
             "success": True,
             "message": "Login successful.",
             "password_upgraded": upgraded,
-            "staff": {"id": email, "email": email, "role": role},
+            "staff": {"id": session["staff_id"], "email": email, "name": session["staff_name"], "role": role.lower()},
         }), 200
-
     except Exception:
-        # Do not return sheet credentials, row contents, or exception details to the browser.
+        # Never expose sheet credentials, rows, or exception details to the browser.
         return jsonify({
             "success": False,
             "message": "Login service is temporarily unavailable. Check server logs.",
@@ -92,14 +95,15 @@ def get_current_staff():
     if not session.get("authenticated"):
         return jsonify({"authenticated": False}), 401
 
-    return jsonify({
-        "authenticated": True,
-        "staff": {
-            "id": session.get("staff_id"),
-            "email": session.get("staff_email"),
-            "role": session.get("staff_role"),
-        },
-    }), 200
+    # Expose the identity both at the top level and in the legacy `staff`
+    # object. The dashboard reads top-level fields to enforce role-based UI.
+    staff = {
+        "id": session.get("staff_id"),
+        "email": session.get("staff_email"),
+        "name": session.get("staff_name") or session.get("staff_email"),
+        "role": str(session.get("staff_role", "STAFF")).lower(),
+    }
+    return jsonify({"authenticated": True, **staff, "staff": staff}), 200
 
 
 @auth_bp.route("/logout", methods=["POST"])
