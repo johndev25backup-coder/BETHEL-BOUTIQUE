@@ -1,9 +1,12 @@
 
 import os
+import logging
 
 from flask import Flask, render_template, jsonify
 from app.config import Config
 from app.extensions import limiter, login_manager
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(config_class=Config):
@@ -13,12 +16,9 @@ def create_app(config_class=Config):
         static_folder="static"
     )
 
-    # Load application configuration
     app.config.from_object(config_class)
 
-    # Require a secure production secret
     secret = os.environ.get("SECRET_KEY", "").strip()
-
     if not secret or secret == "dev-secret-key":
         raise RuntimeError(
             "Set a strong SECRET_KEY in Vercel Environment Variables."
@@ -26,7 +26,6 @@ def create_app(config_class=Config):
 
     app.config["SECRET_KEY"] = secret
 
-    # Secure session configuration
     app.config.update(
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -34,7 +33,6 @@ def create_app(config_class=Config):
         PERMANENT_SESSION_LIFETIME=60 * 60 * 8,
     )
 
-    # Initialize extensions
     login_manager.init_app(app)
     limiter.init_app(app)
 
@@ -43,26 +41,29 @@ def create_app(config_class=Config):
     def load_user(user_id):
         return None
 
-    # Register authentication blueprint
+    # Authentication blueprint
     from app.auth.routes import auth_bp
-
-    # Register Google Sheets-backed admin blueprint
-    from app.admin.routes import admin_bp
-
-    # Register Google Sheets-backed products blueprint
-    from app.products.routes import products_bp
-
     app.register_blueprint(auth_bp)
-    app.register_blueprint(admin_bp)
-    app.register_blueprint(products_bp)
 
-    # Homepage
-    @app.route("/", methods=["GET"])
+    # Admin blueprint: register only if the module exports it
+    try:
+        from app.admin.routes import admin_bp
+        app.register_blueprint(admin_bp)
+    except (ImportError, AttributeError) as exc:
+        logger.exception("Admin blueprint could not be registered: %s", exc)
+
+    # Products blueprint: register only if the module exports it
+    try:
+        from app.products.routes import products_bp
+        app.register_blueprint(products_bp)
+    except (ImportError, AttributeError) as exc:
+        logger.exception("Products blueprint could not be registered: %s", exc)
+
+    @app.get("/")
     def home():
         return render_template("index.html")
 
-    # Health check
-    @app.route("/health", methods=["GET"])
+    @app.get("/health")
     def health():
         return jsonify({
             "success": True,
@@ -70,7 +71,6 @@ def create_app(config_class=Config):
             "message": "Backend is running."
         }), 200
 
-    # Security headers
     @app.after_request
     def security_headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -79,7 +79,6 @@ def create_app(config_class=Config):
             "strict-origin-when-cross-origin"
         )
         response.headers["Cache-Control"] = "no-store"
-
         return response
 
     return app
