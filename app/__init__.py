@@ -1,7 +1,7 @@
 
 import os
 
-from flask import Flask, render_template
+from flask import Flask, render_template, jsonify
 from app.config import Config
 from app.extensions import limiter, login_manager
 
@@ -34,37 +34,43 @@ def create_app(config_class=Config):
         PERMANENT_SESSION_LIFETIME=60 * 60 * 8,
     )
 
-    # Initialize Flask extensions
+    # Initialize extensions
     login_manager.init_app(app)
     limiter.init_app(app)
 
-    # IMPORTANT:
-    # The current staff authentication uses Flask sessions and Google Sheets.
-    # It does not yet use Flask-Login user objects.
-    # Returning None allows unauthenticated visitors to view the homepage.
+    # Flask-Login compatibility
     @login_manager.user_loader
     def load_user(user_id):
         return None
 
-    # Register staff authentication routes
+    # Register authentication blueprint
     from app.auth.routes import auth_bp
-    app.register_blueprint(auth_bp)
 
-    # Homepage: render the original storefront interface
+    # Register Google Sheets-backed admin blueprint
+    from app.admin.routes import admin_bp
+
+    # Register Google Sheets-backed products blueprint
+    from app.products.routes import products_bp
+
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(admin_bp)
+    app.register_blueprint(products_bp)
+
+    # Homepage
     @app.route("/", methods=["GET"])
     def home():
         return render_template("index.html")
 
-    # Health-check endpoint
+    # Health check
     @app.route("/health", methods=["GET"])
     def health():
-        return {
+        return jsonify({
             "success": True,
             "application": "Bethel Boutique",
             "message": "Backend is running."
-        }, 200
+        }), 200
 
-    # Security response headers
+    # Security headers
     @app.after_request
     def security_headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
