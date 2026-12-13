@@ -2,6 +2,7 @@
 import json
 import os
 import secrets
+import time
 import uuid
 
 import requests
@@ -10,7 +11,7 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2.service_account import Credentials
 from werkzeug.utils import secure_filename
 
-from app.sheets_db import append_record, list_records
+from app.sheets_db import append_record, ensure_headers, list_records
 
 products_bp = Blueprint("products", __name__, url_prefix="/api/products")
 MAX_BATCH_SIZE = 50
@@ -26,6 +27,10 @@ PRODUCT_HEADERS = [
     "id", "name", "sku", "barcode", "category", "price", "size", "colour",
     "age_range", "stock_qty", "description", "photo_urls", "sale_amount",
     "is_active", "created_at",
+]
+SUBMISSION_HEADERS = [
+    "id", "type", "batch_id", "data_json", "status", "submitted_by",
+    "submitted_by_name", "created_at", "reviewed_by",
 ]
 
 
@@ -69,7 +74,15 @@ def _normalize_product(data):
 
     image_urls = data.get("image_urls") or data.get("photo_urls") or []
     if isinstance(image_urls, str):
-        image_urls = [item.strip() for item in image_urls.split(",") if item.strip()]
+        try:
+            decoded_urls = json.loads(image_urls)
+        except json.JSONDecodeError:
+            decoded_urls = None
+        image_urls = (
+            decoded_urls
+            if isinstance(decoded_urls, list)
+            else [item.strip() for item in image_urls.split(",") if item.strip()]
+        )
     if not isinstance(image_urls, list):
         image_urls = []
 
@@ -107,6 +120,22 @@ def _drive_credentials():
     return credentials
 
 
+def _drive_error_details(response):
+    try:
+        payload = response.json()
+    except (ValueError, AttributeError):
+        payload = {}
+    error = payload.get("error", {}) if isinstance(payload, dict) else {}
+    if not isinstance(error, dict):
+        return set(), ""
+    reasons = {
+        item.get("reason")
+        for item in error.get("errors", [])
+        if isinstance(item, dict) and item.get("reason")
+    }
+    return reasons, _clean_text(error.get("message"))[:300]
+
+
 def _upload_photo_to_drive(photo, credentials):
     original_name = secure_filename(photo.filename or "")
     if not original_name:
@@ -126,8 +155,17 @@ def _upload_photo_to_drive(photo, credentials):
     boundary = "bethel_" + uuid.uuid4().hex
     metadata = {"name": f"{uuid.uuid4().hex}_{original_name}"}
     folder_id = os.environ.get("GOOGLE_DRIVE_UPLOAD_FOLDER_ID", "").strip()
-    if folder_id:
-        metadata["parents"] = [folder_id]
+    if not folder_id:
+        raise RuntimeError(
+            "Photo uploads require GOOGLE_DRIVE_UPLOAD_FOLDER_ID to point to a "
+            "folder in a Shared Drive."
+        )
+    if any(character.isspace() for character in folder_id) or folder_id.startswith(("http://", "https://")):
+        raise RuntimeError(
+            "GOOGLE_DRIVE_UPLOAD_FOLDER_ID must contain only one folder ID, not a URL "
+            "or multiple IDs. Copy the ID from the Shared Drive folder URL."
+        )
+    metadata["parents"] = [folder_id]
 
     body = (
         f"--{boundary}\r\n"
@@ -139,7 +177,7 @@ def _upload_photo_to_drive(photo, credentials):
 
     response = requests.post(
         "https://www.googleapis.com/upload/drive/v3/files",
-        params={"uploadType": "multipart", "fields": "id"},
+        params={"uploadType": "multipart", "fields": "id", "supportsAllDrives": "true"},
         headers={
             "Authorization": f"Bearer {credentials.token}",
             "Content-Type": f"multipart/related; boundary={boundary}",
@@ -148,8 +186,38 @@ def _upload_photo_to_drive(photo, credentials):
         timeout=25,
     )
     if not response.ok:
-        current_app.logger.error("Google Drive photo upload failed: %s", response.status_code)
-        raise RuntimeError("Photo storage service could not save the image.")
+        reasons, message = _drive_error_details(response)
+        current_app.logger.error(
+            "Google Drive photo upload failed: status=%s reasons=%s message=%s",
+            response.status_code,
+            sorted(reasons),
+            message,
+        )
+        if "storageQuotaExceeded" in reasons:
+            raise RuntimeError(
+                "Google Drive storage quota was exceeded. Put the configured folder "
+                "in a Shared Drive and add the service account as a member with "
+                "permission to add files."
+            )
+        if "accessNotConfigured" in reasons:
+            raise RuntimeError("Enable the Google Drive API for the configured Google Cloud project.")
+        if reasons.intersection({"insufficientPermissions", "teamDriveMembershipRequired"}):
+            raise RuntimeError(
+                "Add the Google service account to the Shared Drive containing the "
+                "configured photo folder with permission to add files."
+            )
+        if response.status_code == 404:
+            raise RuntimeError(
+                "Google Drive could not find or access the configured upload folder. "
+                "Set GOOGLE_DRIVE_UPLOAD_FOLDER_ID to one existing folder ID inside "
+                "a Shared Drive, then add the service account as a member with "
+                "permission to add files. Do not paste the folder URL or multiple IDs."
+            )
+        detail = f" ({message})" if message else ""
+        raise RuntimeError(
+            f"Google Drive rejected the photo upload (HTTP {response.status_code}){detail}. "
+            "Check the Drive API, Shared Drive membership, folder ID, and Vercel service-account configuration."
+        )
 
     file_id = response.json().get("id")
     if not file_id:
@@ -157,14 +225,25 @@ def _upload_photo_to_drive(photo, credentials):
 
     permission_response = requests.post(
         f"https://www.googleapis.com/drive/v3/files/{file_id}/permissions",
-        params={"fields": "id"},
+        params={"fields": "id", "supportsAllDrives": "true"},
         headers={"Authorization": f"Bearer {credentials.token}"},
         json={"type": "anyone", "role": "reader"},
         timeout=15,
     )
     if not permission_response.ok:
-        current_app.logger.error("Google Drive photo permission setup failed: %s", permission_response.status_code)
-        raise RuntimeError("Photo was stored but could not be made visible to the shop.")
+        reasons, message = _drive_error_details(permission_response)
+        current_app.logger.error(
+            "Google Drive photo permission setup failed: status=%s reasons=%s message=%s",
+            permission_response.status_code,
+            sorted(reasons),
+            message,
+        )
+        detail = f" ({message})" if message else ""
+        raise RuntimeError(
+            "Photo was uploaded to Drive, but its public viewing permission was rejected "
+            f"(HTTP {permission_response.status_code}){detail}. Check the Shared Drive's "
+            "sharing policy; the shop needs public read-only access to product images."
+        )
 
     return f"https://drive.google.com/uc?export=view&id={file_id}"
 
@@ -203,8 +282,18 @@ def _product_response(row):
     price = float(row.get("price") or 0)
     sale_amount = float(row.get("sale_amount") or 0)
     stock_qty = int(float(row.get("stock_qty") or 0))
+    product_id = row.get("id") or str(row.get("_row_number", ""))
+    variant = {
+        "id": product_id,
+        "sku": row.get("sku", ""),
+        "size": row.get("size", ""),
+        "colour": row.get("colour", ""),
+        "age_range": row.get("age_range", ""),
+        "price": max(0, price - sale_amount),
+        "available_stock": stock_qty,
+    }
     return {
-        "id": row.get("id") or str(row.get("_row_number", "")),
+        "id": product_id,
         "name": row.get("name", ""),
         "sku": row.get("sku", ""),
         "barcode": row.get("barcode", "") or row.get("sku", ""),
@@ -218,6 +307,8 @@ def _product_response(row):
         "description": row.get("description", ""),
         "images": photo_urls,
         "photo_urls": photo_urls,
+        "variants": [variant],
+        "rating": {"average": 0, "count": 0},
         "sale_amount": sale_amount,
         "on_sale": sale_amount > 0,
         "is_active": str(row.get("is_active", "TRUE")).upper() not in {"FALSE", "0", "NO"},
@@ -229,7 +320,8 @@ def list_products():
     try:
         rows = list_records("Products")
     except Exception:
-        rows = []
+        current_app.logger.exception("Could not load products from Google Sheets.")
+        return jsonify({"error": "The product catalog is temporarily unavailable."}), 503
 
     search = _clean_text(request.args.get("q")).lower()
     category = _clean_text(request.args.get("category"))
@@ -304,6 +396,70 @@ def create_product_batch():
     for product in products:
         append_record("Products", product, PRODUCT_HEADERS)
     return jsonify({"success": True, "created": len(products), "ids": [item["id"] for item in products]}), 201
+
+
+@products_bp.post("/submissions", strict_slashes=False)
+def create_product_submission():
+    if not _staff_required():
+        return jsonify({"error": "Staff login required."}), 401
+    data = request.get_json(silent=True) or {}
+    try:
+        product = _normalize_product(data)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    submission_id = secrets.token_hex(8)
+    append_record("Submissions", {
+        "id": submission_id,
+        "type": "product",
+        "batch_id": "",
+        "data_json": json.dumps(product),
+        "status": "pending",
+        "submitted_by": session.get("staff_email") or session.get("staff_id"),
+        "submitted_by_name": session.get("staff_name", ""),
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "reviewed_by": "",
+    }, SUBMISSION_HEADERS)
+    return jsonify({"success": True, "id": submission_id}), 201
+
+
+@products_bp.post("/submissions/batch", strict_slashes=False)
+def create_product_submission_batch():
+    if not _staff_required():
+        return jsonify({"error": "Staff login required."}), 401
+    data = request.get_json(silent=True) or {}
+    batch_id = _clean_text(data.get("batch_id"))
+    items = data.get("products")
+    if not batch_id or not isinstance(items, list) or not items:
+        return jsonify({"error": "batch_id and a non-empty products list are required."}), 400
+    if len(items) > MAX_BATCH_SIZE:
+        return jsonify({"error": f"a batch can contain at most {MAX_BATCH_SIZE} products"}), 400
+
+    ensure_headers("Submissions", SUBMISSION_HEADERS)
+    existing = list_records("Submissions")
+    if any(str(row.get("batch_id", "")) == batch_id for row in existing):
+        return jsonify({"success": True, "created": 0, "duplicate": True}), 200
+    try:
+        products = [_normalize_product(item) for item in items]
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    ids = []
+    for product in products:
+        submission_id = secrets.token_hex(8)
+        ids.append(submission_id)
+        append_record("Submissions", {
+            "id": submission_id,
+            "type": "product",
+            "batch_id": batch_id,
+            "data_json": json.dumps(product),
+            "status": "pending",
+            "submitted_by": session.get("staff_email") or session.get("staff_id"),
+            "submitted_by_name": session.get("staff_name", ""),
+            "created_at": timestamp,
+            "reviewed_by": "",
+        }, SUBMISSION_HEADERS)
+    return jsonify({"success": True, "created": len(products), "ids": ids}), 201
 
 
 @products_bp.get("/lookup", strict_slashes=False)
