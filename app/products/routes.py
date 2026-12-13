@@ -158,7 +158,12 @@ def _upload_photo_to_drive(photo, credentials):
     if not folder_id:
         raise RuntimeError(
             "Photo uploads require GOOGLE_DRIVE_UPLOAD_FOLDER_ID to point to a "
-            "Drive folder shared with the service account as an editor."
+            "folder in a Shared Drive."
+        )
+    if any(character.isspace() for character in folder_id) or folder_id.startswith(("http://", "https://")):
+        raise RuntimeError(
+            "GOOGLE_DRIVE_UPLOAD_FOLDER_ID must contain only one folder ID, not a URL "
+            "or multiple IDs. Copy the ID from the Shared Drive folder URL."
         )
     metadata["parents"] = [folder_id]
 
@@ -200,6 +205,13 @@ def _upload_photo_to_drive(photo, credentials):
             raise RuntimeError(
                 "Add the Google service account to the Shared Drive containing the "
                 "configured photo folder with permission to add files."
+            )
+        if response.status_code == 404:
+            raise RuntimeError(
+                "Google Drive could not find or access the configured upload folder. "
+                "Set GOOGLE_DRIVE_UPLOAD_FOLDER_ID to one existing folder ID inside "
+                "a Shared Drive, then add the service account as a member with "
+                "permission to add files. Do not paste the folder URL or multiple IDs."
             )
         detail = f" ({message})" if message else ""
         raise RuntimeError(

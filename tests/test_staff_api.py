@@ -314,6 +314,50 @@ class StaffApiTests(unittest.TestCase):
         self.assertIn("Shared Drive", response.get_json()["error"])
         self.assertIn("permission to add files", response.get_json()["error"])
 
+    def test_photo_upload_explains_missing_or_inaccessible_folder(self):
+        self._login()
+
+        class DriveNotFoundResponse:
+            ok = False
+            status_code = 404
+
+            @staticmethod
+            def json():
+                return {"error": {
+                    "message": "File not found: folder-id unexpected-id.",
+                    "errors": [{"reason": "notFound"}],
+                }}
+
+        with patch.dict(os.environ, {"GOOGLE_DRIVE_UPLOAD_FOLDER_ID": "folder-id"}), \
+                patch("app.products.routes._drive_credentials", return_value=SimpleNamespace(token="token")), \
+                patch("app.products.routes.requests.post", return_value=DriveNotFoundResponse()):
+            response = self.client.post(
+                "/api/products/upload",
+                data={"photos": (BytesIO(b"image data"), "dress.jpg", "image/jpeg")},
+                content_type="multipart/form-data",
+            )
+
+        error = response.get_json()["error"]
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("could not find or access", error)
+        self.assertIn("one existing folder ID", error)
+        self.assertNotIn("unexpected-id", error)
+
+    def test_photo_upload_rejects_multiple_folder_ids(self):
+        self._login()
+        with patch.dict(os.environ, {"GOOGLE_DRIVE_UPLOAD_FOLDER_ID": "folder-one folder-two"}), \
+                patch("app.products.routes._drive_credentials", return_value=SimpleNamespace(token="token")), \
+                patch("app.products.routes.requests.post") as drive_post:
+            response = self.client.post(
+                "/api/products/upload",
+                data={"photos": (BytesIO(b"image data"), "dress.jpg", "image/jpeg")},
+                content_type="multipart/form-data",
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("only one folder ID", response.get_json()["error"])
+        drive_post.assert_not_called()
+
     def test_customer_cannot_use_staff_management_api(self):
         with self.client.session_transaction() as browser_session:
             browser_session.update({"authenticated": True, "account_type": "customer"})
