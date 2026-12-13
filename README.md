@@ -65,8 +65,14 @@ Vercel's `DATABASE_URL` to this database. Stop writes to Sheets during the
 final snapshot and cutover; Sheets changes made after import are not
 synchronized automatically.
 
-For an empty database with no imported staff accounts, create the initial owner
-interactively:
+For an empty database, create the initial owner in a browser by opening
+`https://your-domain.example/setup-owner`. Enter the Production `SETUP_KEY`,
+owner name/email, and a password of at least 12 characters. The setup page
+becomes unavailable after an owner has been created. Remove `SETUP_KEY` from
+Vercel after setup to disable the endpoint.
+
+Alternatively, an operator with a trusted local environment can create the
+initial owner interactively:
 
 ```bash
 python -m scripts.create_owner --email owner@example.com --name "Shop Owner"

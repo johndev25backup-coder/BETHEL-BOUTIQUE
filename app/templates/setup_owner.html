@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Set up boutique owner</title>
+  <style>
+    body { margin: 0; padding: 1rem; min-height: 100vh; box-sizing: border-box; display: grid; place-items: center; background: #faf6ff; color: #1f2937; font: 16px system-ui, sans-serif; }
+    main { width: min(100%, 28rem); box-sizing: border-box; padding: 1.5rem; border: 1px solid #e7d5ff; border-radius: 1rem; background: white; box-shadow: 0 12px 32px #0001; }
+    h1 { margin-top: 0; color: #6b31a8; font-size: 1.4rem; }
+    label { display: block; margin-top: 1rem; font-size: .9rem; font-weight: 600; }
+    input { box-sizing: border-box; width: 100%; margin-top: .35rem; padding: .75rem; border: 1px solid #d9b4fe; border-radius: .5rem; font: inherit; }
+    button { width: 100%; margin-top: 1.25rem; padding: .8rem; border: 0; border-radius: .5rem; background: #7e32ce; color: white; font: inherit; font-weight: 600; }
+    #message { min-height: 1.5em; margin-bottom: 0; color: #b91c1c; }
+    #message.success { color: #15803d; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Set up the boutique owner</h1>
+    <p>Create the first owner login for this PostgreSQL database. This setup page becomes unavailable once an owner account exists.</p>
+    <form id="owner-setup">
+      <label for="setup-key">Setup key</label>
+      <input id="setup-key" type="password" autocomplete="off" required>
+      <label for="owner-name">Your name</label>
+      <input id="owner-name" autocomplete="name" required>
+      <label for="owner-email">Email</label>
+      <input id="owner-email" type="email" autocomplete="email" required>
+      <label for="owner-password">Password (at least 12 characters)</label>
+      <input id="owner-password" type="password" autocomplete="new-password" minlength="12" required>
+      <button type="submit">Create owner account</button>
+    </form>
+    <p id="message" role="status" aria-live="polite"></p>
+  </main>
+  <script>
+    document.getElementById('owner-setup').addEventListener('submit', async event => {
+      event.preventDefault();
+      const message = document.getElementById('message');
+      const button = event.currentTarget.querySelector('button');
+      message.textContent = '';
+      button.disabled = true;
+      try {
+        const response = await fetch('/setup-owner', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            setup_key: document.getElementById('setup-key').value,
+            name: document.getElementById('owner-name').value,
+            email: document.getElementById('owner-email').value,
+            password: document.getElementById('owner-password').value
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Owner setup failed.');
+        message.className = 'success';
+        message.textContent = `${result.message} Go to the app to sign in.`;
+        event.currentTarget.reset();
+        button.textContent = 'Setup complete';
+      } catch (error) {
+        message.className = '';
+        message.textContent = error.message || 'Could not reach the server.';
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

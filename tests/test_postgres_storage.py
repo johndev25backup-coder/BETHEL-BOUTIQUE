@@ -19,10 +19,12 @@ class PostgresStorageTests(unittest.TestCase):
         self.environment = patch.dict(os.environ, {
             "SECRET_KEY": "test-secret-key",
             "DATABASE_URL": "sqlite:///:memory:",
+            "SETUP_KEY": "test-setup-key-that-is-long-enough",
         })
         self.environment.start()
         self.app = create_app()
         self.app.config.update(TESTING=True)
+        self.client = self.app.test_client()
         self.context = self.app.app_context()
         self.context.push()
 
@@ -78,6 +80,30 @@ class PostgresStorageTests(unittest.TestCase):
         imported = list_records("Products")[0]
         self.assertEqual(imported["id"], "product-1")
         self.assertEqual(imported["photo_urls"], '["https://images.example/1.jpg"]')
+
+    def test_owner_can_be_created_once_with_setup_key(self):
+        page = self.client.get("/setup-owner")
+        self.assertEqual(page.status_code, 200)
+
+        rejected = self.client.post("/setup-owner", json={
+            "setup_key": "wrong-key",
+            "name": "Shop Owner",
+            "email": "owner@example.test",
+            "password": "a-strong-password",
+        })
+        self.assertEqual(rejected.status_code, 403)
+
+        created = self.client.post("/setup-owner", json={
+            "setup_key": "test-setup-key-that-is-long-enough",
+            "name": "Shop Owner",
+            "email": "owner@example.test",
+            "password": "a-strong-password",
+        })
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        account = find_record_by("Staff", "email", "owner@example.test")
+        self.assertEqual(account["role"], "OWNER")
+        self.assertTrue(account["password"].startswith("scrypt:"))
+        self.assertEqual(self.client.get("/setup-owner").status_code, 410)
 
 
 if __name__ == "__main__":

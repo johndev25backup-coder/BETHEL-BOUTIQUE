@@ -43,11 +43,13 @@ def create_app(config_class=Config):
     from app.products.routes import products_bp
     from app.customer_routes import customer_bp
     from app.staff_routes import staff_bp
+    from app.setup_routes import setup_bp
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(products_bp)
     app.register_blueprint(customer_bp)
     app.register_blueprint(staff_bp)
+    app.register_blueprint(setup_bp)
 
     with app.app_context():
         db.create_all()
