@@ -43,8 +43,9 @@ That's it - no editing `.env` required for demo mode. It works because:
 - `DATABASE_URL` defaults to a local SQLite file (`boutique_demo.db`) if not set.
 - `SECRET_KEY` / `ADMIN_API_KEY` / `PUBLIC_API_KEY` auto-generate a temporary
   value if not set (you'll see a warning - that's expected in demo mode).
-- `PAYMENT_MOCK_MODE=true` is the default, so `/api/payments/<id>/initiate`
-  returns instant fake success instead of calling MTN/Airtel/M-Pesa.
+- In the Google Sheets-backed app, mobile money is disabled by default.
+  Set `PAYMENT_MOCK_MODE=true` only for local testing; it records a simulated
+  successful payment and must not be enabled in production.
 
 `seed_data.py` creates:
 - Owner login: `owner@example.com` / `ChangeMe123!`
@@ -56,7 +57,7 @@ sample dress with its variants and stock counts.
 
 **A full manual walkthrough** (as raw HTTP calls, e.g. via curl or Postman):
 1. `POST /api/cart/add` with `{"variant_id": 1, "quantity": 1}`
-2. `POST /api/auth/otp/request` with `{"phone": "0700000000"}` → copy the `debug_otp` from the response
+2. `POST /api/auth/otp/request` with `{"phone": "0700000000"}` → enter the code sent by SMS
 3. `POST /api/auth/otp/verify` with `{"phone": "0700000000", "code": "<the otp>", "name": "Test Client"}`
 4. `POST /api/orders/checkout` with `{}` → note the `order_id`
 5. `POST /api/payments/<order_id>/initiate` with `{"method": "mtn_momo", "phone": "0700000000"}` → instantly succeeds in mock mode
@@ -90,6 +91,23 @@ This is a browser-based application, so the same Flask web app runs on desktop c
 - iPhone/iPad: open in Safari and use "Add to Home Screen".
 
 The app is designed for responsive browsing; no separate native codebase is required for cross-device use.
+
+## Customer checkout on the Google Sheets app
+
+For Vercel, set the project's **Root Directory** to the repository root (`.`).
+The root `vercel.json` sends app and `/api/*` requests through `api/index.py`;
+do not use `boutique_app` as the Vercel root because it is a separate legacy
+app and does not contain the deployed API entrypoint.
+
+The deployed `api/index.py` app stores customer accounts, addresses, orders,
+and payments in Google Sheets. Its service account must have Editor access to
+the configured spreadsheet; the required worksheets and columns are created
+when first used. Configure `AT_USERNAME`, `AT_API_KEY`, and `AT_ENVIRONMENT`
+for Africa's Talking; use the provider's sandbox credentials for testing.
+OTP codes are sent by SMS and stored hashed in the `OtpChallenges` worksheet,
+not returned to the browser. Cash on delivery is supported; mobile money
+returns a configuration error unless `PAYMENT_MOCK_MODE=true` is explicitly
+enabled for a demo.
 
 ## What's stubbed out (on purpose, per your request)
 

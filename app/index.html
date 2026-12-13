@@ -558,7 +558,7 @@
         const body = await apiPost('/api/auth/otp/request', {
           phone: document.getElementById('customer-phone').value.trim(),
         });
-        messageEl.textContent = `Verification code sent. Demo code: ${body.debug_otp}`;
+        messageEl.textContent = body.message || 'Verification code sent by SMS.';
         messageEl.className = 'text-sm text-center mt-4 text-green-600';
       } catch (err) {
         messageEl.textContent = err.message;

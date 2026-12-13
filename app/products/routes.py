@@ -203,8 +203,18 @@ def _product_response(row):
     price = float(row.get("price") or 0)
     sale_amount = float(row.get("sale_amount") or 0)
     stock_qty = int(float(row.get("stock_qty") or 0))
+    product_id = row.get("id") or str(row.get("_row_number", ""))
+    variant = {
+        "id": product_id,
+        "sku": row.get("sku", ""),
+        "size": row.get("size", ""),
+        "colour": row.get("colour", ""),
+        "age_range": row.get("age_range", ""),
+        "price": max(0, price - sale_amount),
+        "available_stock": stock_qty,
+    }
     return {
-        "id": row.get("id") or str(row.get("_row_number", "")),
+        "id": product_id,
         "name": row.get("name", ""),
         "sku": row.get("sku", ""),
         "barcode": row.get("barcode", "") or row.get("sku", ""),
@@ -218,6 +228,7 @@ def _product_response(row):
         "description": row.get("description", ""),
         "images": photo_urls,
         "photo_urls": photo_urls,
+        "variants": [variant],
         "sale_amount": sale_amount,
         "on_sale": sale_amount > 0,
         "is_active": str(row.get("is_active", "TRUE")).upper() not in {"FALSE", "0", "NO"},
@@ -229,7 +240,8 @@ def list_products():
     try:
         rows = list_records("Products")
     except Exception:
-        rows = []
+        current_app.logger.exception("Could not load products from Google Sheets.")
+        return jsonify({"error": "The product catalog is temporarily unavailable."}), 503
 
     search = _clean_text(request.args.get("q")).lower()
     category = _clean_text(request.args.get("category"))
