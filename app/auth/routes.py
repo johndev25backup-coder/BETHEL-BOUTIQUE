@@ -85,7 +85,7 @@ def _send_customer_otp(phone, code):
     environment = os.environ.get("AT_ENVIRONMENT", "production").strip().lower()
     sender_id = os.environ.get("AT_SENDER_ID", "").strip()
     if not api_key or not username or environment not in {"production", "sandbox"}:
-        return False, "SMS verification is not configured.", 503
+        return False, "SMS is not configured. Set AT_USERNAME, AT_API_KEY, and AT_ENVIRONMENT in the deployment settings.", 503
 
     endpoint = (
         "https://api.sandbox.africastalking.com/version1/messaging"

@@ -181,6 +181,7 @@ class CustomerApiTests(unittest.TestCase):
             response = self.client.post("/api/auth/otp/request", json={"phone": "0700000000"})
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("debug_otp", response.get_json())
+        self.assertIn("AT_USERNAME, AT_API_KEY, and AT_ENVIRONMENT", response.get_json()["error"])
 
     def test_customer_otp_requests_are_throttled_per_phone(self):
         first = self.client.post("/api/auth/otp/request", json={"phone": "0700000000"})

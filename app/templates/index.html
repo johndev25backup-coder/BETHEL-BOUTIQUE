@@ -499,7 +499,7 @@
       if (categorySelect.options.length === 1) {
         [...new Set(guestProducts.map(p => p.category))].forEach(categoryName => categorySelect.add(new Option(categoryName, categoryName)));
       }
-      document.getElementById('guest-product-grid').innerHTML = guestProducts.flatMap(product => product.variants.filter(v => v.available_stock > 0).map(variant => `<article class="border border-boutique-100 rounded-xl overflow-hidden"><img src="${product.images[0] || ''}" class="w-full h-36 object-cover ${product.images[0] ? '' : 'hidden'}" alt="${product.name}"><div class="p-3"><h3 class="font-medium">${product.name}</h3><p class="text-xs text-gray-500">${[variant.size, variant.colour, variant.age_range].filter(Boolean).join(' / ')}</p><p class="font-semibold mt-2">${fmt(variant.price)}</p><button ${navigator.onLine ? '' : 'disabled'} onclick="addGuestCart(${jsArg(variant.id)})" class="mt-3 w-full bg-boutique-600 text-white py-2 rounded-lg text-xs disabled:opacity-50">${navigator.onLine ? 'Add to cart' : 'Online required'}</button></div></article>`)).join('') || '<p class="text-gray-500">No matching products.</p>';
+      document.getElementById('guest-product-grid').innerHTML = guestProducts.flatMap(product => getProductVariants(product).filter(v => v.available_stock > 0).map(variant => `<article class="border border-boutique-100 rounded-xl overflow-hidden"><img src="${product.images[0] || ''}" class="w-full h-36 object-cover ${product.images[0] ? '' : 'hidden'}" alt="${product.name}"><div class="p-3"><h3 class="font-medium">${product.name}</h3><p class="text-xs text-gray-500">${[variant.size, variant.colour, variant.age_range].filter(Boolean).join(' / ')}</p><p class="font-semibold mt-2">${fmt(variant.price)}</p><button ${navigator.onLine ? '' : 'disabled'} onclick="addGuestCart(${jsArg(variant.id)})" class="mt-3 w-full bg-boutique-600 text-white py-2 rounded-lg text-xs disabled:opacity-50">${navigator.onLine ? 'Add to cart' : 'Online required'}</button></div></article>`)).join('') || '<p class="text-gray-500">No matching products.</p>';
       if (navigator.onLine) await renderGuestCart();
       else {
         document.getElementById('guest-cart').textContent = 'Cart and checkout are available when you reconnect.';
@@ -668,6 +668,19 @@
     }
 
     function fmt(n) { return 'UGX ' + Number(n || 0).toLocaleString(); }
+    function getProductVariants(product) {
+      if (Array.isArray(product.variants)) return product.variants;
+      return [{
+        id: String(product.id ?? product.sku ?? ''),
+        sku: product.sku || '',
+        size: product.size || '',
+        colour: product.colour || '',
+        age_range: product.age_range || '',
+        price: Math.max(0, Number(product.price || 0) - Number(product.sale_amount || 0)),
+        available_stock: Number(product.available_stock ?? product.stock_qty ?? 0),
+      }];
+    }
+
     function jsArg(value) {
       return JSON.stringify(String(value))
         .replaceAll('&', '&amp;')
@@ -681,7 +694,7 @@
       try {
         const products = await apiGet('/api/products');
         productCache = products;
-        grid.innerHTML = products.flatMap(product => product.variants.filter(v => v.available_stock > 0).map(variant => `
+        grid.innerHTML = products.flatMap(product => getProductVariants(product).filter(v => v.available_stock > 0).map(variant => `
           <article class="bg-white rounded-xl border border-boutique-100 overflow-hidden">
             ${product.images[0] ? `<img src="${product.images[0]}" alt="${product.name}" class="w-full h-44 object-cover">` : '<div class="h-44 bg-boutique-50 flex items-center justify-center text-sm text-gray-400">No photo</div>'}
             <div class="p-4">
@@ -928,13 +941,14 @@
       const tbody = document.getElementById('products-tbody');
       try {
         productCache = await apiGet('/api/products');
-        tbody.innerHTML = productCache.reduce((rows, p) => rows.concat(p.variants.map(v => {
+        tbody.innerHTML = productCache.reduce((rows, p) => rows.concat(getProductVariants(p).map(v => {
           const variantLabel = [v.size, v.colour].filter(Boolean).join(' / ');
           const productLabel = p.name + (variantLabel ? ' (' + variantLabel + ')' : '');
           const photoCell = p.images[0] ? '<img src="' + p.images[0] + '" alt="' + p.name + '" class="w-12 h-12 object-cover rounded-lg">' : '<span class="text-gray-400">No photo</span>';
           const stockClass = v.available_stock > 0 ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700';
           const stockLabel = v.available_stock > 0 ? 'In Stock' : 'Out of Stock';
-          const ratingText = p.rating.average ? p.rating.average + '/5 (' + p.rating.count + ')' : 'No ratings';
+          const rating = p.rating || {average: 0, count: 0};
+          const ratingText = rating.average ? rating.average + '/5 (' + rating.count + ')' : 'No ratings';
           return `<tr>
             <td class="px-6 py-4 font-medium">${productLabel}</td>
             <td class="px-6 py-4">${photoCell}</td>
@@ -942,7 +956,7 @@
             <td class="px-6 py-4 text-gray-500">${v.sku}</td>
             <td class="px-6 py-4">${p.category || '—'}</td>
             <td class="px-6 py-4">${fmt(v.price)}</td>
-            <td class="px-6 py-4"><div>${v.available_stock}</div><button onclick="submitStockCount(${v.id})" class="text-xs text-boutique-700 hover:underline">Count stock</button></td>
+            <td class="px-6 py-4"><div>${v.available_stock}</div><button onclick="submitStockCount(${jsArg(v.id)})" class="text-xs text-boutique-700 hover:underline">Count stock</button></td>
             <td class="px-6 py-4"><span class="px-2 py-1 rounded-full text-xs ${stockClass}">${stockLabel}</span></td>
             <td class="px-6 py-4">${ratingText}</td>
           </tr>`;
@@ -1147,8 +1161,8 @@
       const grid = document.getElementById('pos-product-grid');
       try {
         productCache = await apiGet('/api/products');
-        grid.innerHTML = productCache.flatMap(p => p.variants.filter(v => v.available_stock > 0).map(v => `
-          <div onclick="addToCart(${v.id})" class="border border-boutique-100 rounded-xl p-4 text-center cursor-pointer hover:border-boutique-400 hover:bg-boutique-50 transition">
+        grid.innerHTML = productCache.flatMap(p => getProductVariants(p).filter(v => v.available_stock > 0).map(v => `
+          <div onclick="addToCart(${jsArg(v.id)})" class="border border-boutique-100 rounded-xl p-4 text-center cursor-pointer hover:border-boutique-400 hover:bg-boutique-50 transition">
             <p class="text-sm font-medium">${p.name}</p>
             <p class="text-xs text-gray-500">${[v.size, v.colour].filter(Boolean).join(' / ')} · ${fmt(v.price)}</p>
           </div>`)).join('');
@@ -1160,8 +1174,8 @@
     }
 
     function addToCart(productId) {
-      const product = productCache.find(p => p.variants.some(v => v.id === productId));
-      const variant = product ? product.variants.find(v => v.id === productId) : null;
+      const product = productCache.find(p => getProductVariants(p).some(v => String(v.id) === String(productId)));
+      const variant = product ? getProductVariants(product).find(v => String(v.id) === String(productId)) : null;
       if (!product || !variant) return;
       const existing = cart.find(c => c.variant.id === productId);
       if (existing) {
