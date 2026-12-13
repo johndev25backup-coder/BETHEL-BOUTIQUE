@@ -193,6 +193,7 @@ class StaffApiTests(unittest.TestCase):
 
     def test_owner_approval_publishes_staff_product_submission(self):
         self._login("OWNER")
+        photo_urls = ["https://drive.google.com/uc?export=view&id=photo-1"]
         submission = {
             "id": "submission-1",
             "type": "product",
@@ -202,6 +203,7 @@ class StaffApiTests(unittest.TestCase):
                 "sku": "BAG-001",
                 "price": 25000,
                 "stock_qty": 4,
+                "photo_urls": json.dumps(photo_urls),
             }),
             "_row_number": 2,
         }
@@ -210,6 +212,26 @@ class StaffApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         self.assertEqual(submission["status"], "approved")
         self.assertEqual(self.tables["Products"][-1]["sku"], "BAG-001")
+        self.assertEqual(json.loads(self.tables["Products"][-1]["photo_urls"]), photo_urls)
+
+    def test_owner_product_batch_persists_uploaded_photo_urls(self):
+        self._login("OWNER")
+        photo_urls = ["https://drive.google.com/uc?export=view&id=photo-2"]
+
+        response = self.client.post("/api/products/batch", json={
+            "batch_id": "batch-photo-1",
+            "products": [{
+                "name": "Photo Bag",
+                "sku": "BAG-PHOTO-001",
+                "price": 25000,
+                "stock_qty": 4,
+                "image_urls": photo_urls,
+            }],
+        })
+
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        stored = next(row for row in self.tables["Products"] if row["sku"] == "BAG-PHOTO-001")
+        self.assertEqual(json.loads(stored["photo_urls"]), photo_urls)
 
     def test_staff_product_submission_batch_is_idempotent(self):
         self._login()

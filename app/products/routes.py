@@ -74,7 +74,15 @@ def _normalize_product(data):
 
     image_urls = data.get("image_urls") or data.get("photo_urls") or []
     if isinstance(image_urls, str):
-        image_urls = [item.strip() for item in image_urls.split(",") if item.strip()]
+        try:
+            decoded_urls = json.loads(image_urls)
+        except json.JSONDecodeError:
+            decoded_urls = None
+        image_urls = (
+            decoded_urls
+            if isinstance(decoded_urls, list)
+            else [item.strip() for item in image_urls.split(",") if item.strip()]
+        )
     if not isinstance(image_urls, list):
         image_urls = []
 
