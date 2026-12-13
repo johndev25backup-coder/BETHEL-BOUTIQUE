@@ -15,7 +15,7 @@ ADDRESS_HEADERS = ["id", "customer_id", "label", "details", "country", "created_
 ORDER_HEADERS = [
     "id", "customer_id", "address_id", "status", "subtotal", "transport_charge",
     "total", "discount_amount", "items_json", "shipment_updates_json",
-    "stock_reserved", "created_at",
+    "stock_reserved", "created_at", "sales_channel",
 ]
 PAYMENT_HEADERS = [
     "id", "order_id", "method", "status", "payment_type", "payer_phone",
@@ -322,6 +322,7 @@ def checkout():
         "shipment_updates_json": "[]",
         "stock_reserved": "FALSE",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "sales_channel": "online",
     }
     append_record("Orders", order, ORDER_HEADERS)
     session["cart"] = {}

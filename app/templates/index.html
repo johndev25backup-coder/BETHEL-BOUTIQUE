@@ -975,7 +975,7 @@
         tbody.innerHTML = submissions.map(s => {
           const p = s.payload || {};
           const action = currentUser.role === 'owner' && s.status === 'pending'
-            ? `<button onclick="reviewProductSubmission(${s.id}, true)" class="text-green-700 hover:underline mr-2">Approve</button><button onclick="reviewProductSubmission(${s.id}, false)" class="text-red-600 hover:underline">Reject</button>`
+            ? `<button onclick="reviewProductSubmission(${jsArg(s.id)}, true)" class="text-green-700 hover:underline mr-2">Approve</button><button onclick="reviewProductSubmission(${jsArg(s.id)}, false)" class="text-red-600 hover:underline">Reject</button>`
             : '<span class="text-gray-400">No action</span>';
           return `<tr><td class="px-5 py-4 font-medium">${p.name || 'Unnamed'}<div class="text-xs text-gray-400">${p.sku || ''}</div></td><td class="px-5 py-4">${s.submitted_by_name}</td><td class="px-5 py-4">${fmt(p.price)}</td><td class="px-5 py-4 capitalize">${s.status}</td><td class="px-5 py-4 text-xs">${action}</td></tr>`;
         }).join('') || '<tr><td class="px-5 py-4 text-gray-400" colspan="5">No product submissions.</td></tr>';
@@ -1282,8 +1282,8 @@
             <td class="px-6 py-4 text-xs">${o.items.map(item => `<div><strong>${item.product_name}</strong> · ${item.sku}</div><div class="text-gray-400">${[item.size, item.colour].filter(Boolean).join(' / ') || 'Standard'} · Qty ${item.quantity} · ${fmt(item.unit_price * item.quantity)}</div>`).join('') || 'No item details'}</td>
             <td class="px-6 py-4">${fmt(o.total)}</td>
             <td class="px-6 py-4"><span class="px-2 py-1 bg-green-50 text-green-700 rounded-full text-xs">${o.status}</span></td>
-            <td class="px-6 py-4">${nextOrderStatus(o.status) ? `<button onclick="advanceOrder(${o.id}, '${nextOrderStatus(o.status)}')" class="text-xs text-boutique-700 hover:underline">${orderActionLabel(o.status)}</button>` : '<span class="text-xs text-gray-400">Complete</span>'}</td>
-            <td class="px-6 py-4 text-xs">${o.payments.length ? o.payments.map(payment => `<div class="capitalize">${payment.payment_type.replaceAll('_', ' ')}: ${payment.status}</div><div>${payment.payer_phone || o.customer_phone || 'No account number'}</div><div class="text-gray-400">${payment.transaction_id || 'No transaction ID'}</div>${payment.payment_type === 'cash_on_delivery' && payment.status === 'pending' ? `<button onclick="confirmCashOnDelivery(${payment.id})" class="text-boutique-700 hover:underline mt-1">Confirm COD received</button>` : ''}${payment.status === 'success' ? `<button onclick="reversePayment(${payment.id})" class="text-red-600 hover:underline mt-1">Reverse</button>` : ''}`).join('') : '<span class="text-gray-400">Unpaid</span>'}</td>
+            <td class="px-6 py-4">${nextOrderStatus(o.status) ? `<button onclick="advanceOrder(${jsArg(o.id)}, '${nextOrderStatus(o.status)}')" class="text-xs text-boutique-700 hover:underline">${orderActionLabel(o.status)}</button>` : '<span class="text-xs text-gray-400">Complete</span>'}</td>
+            <td class="px-6 py-4 text-xs">${o.payments.length ? o.payments.map(payment => `<div class="capitalize">${payment.payment_type.replaceAll('_', ' ')}: ${payment.status}</div><div>${payment.payer_phone || o.customer_phone || 'No account number'}</div><div class="text-gray-400">${payment.transaction_id || 'No transaction ID'}</div>${payment.payment_type === 'cash_on_delivery' && payment.status === 'pending' ? `<button onclick="confirmCashOnDelivery(${jsArg(payment.id)})" class="text-boutique-700 hover:underline mt-1">Confirm COD received</button>` : ''}${payment.status === 'success' ? `<button onclick="reversePayment(${jsArg(payment.id)})" class="text-red-600 hover:underline mt-1">Reverse</button>` : ''}`).join('') : '<span class="text-gray-400">Unpaid</span>'}</td>
           </tr>`).join('') || '<tr><td class="px-6 py-4 text-gray-400" colspan="5">No orders yet.</td></tr>';
       } catch (err) {
         tbody.innerHTML = `<tr><td class="px-6 py-4 text-red-600" colspan="4">${err.message}</td></tr>`;
@@ -1371,7 +1371,7 @@
             <td class="px-6 py-4">${u.email}</td>
             <td class="px-6 py-4"><span class="px-2 py-1 bg-purple-50 text-purple-700 rounded-full text-xs">${u.role}</span></td>
             <td class="px-6 py-4">${u.active ? 'Active' : 'Inactive'}</td>
-            <td class="px-6 py-4 space-x-2">${u.id === currentUser.id ? '<span class="text-xs text-gray-400">Current account</span>' : `<button onclick="toggleStaff(${u.id}, ${u.active})" class="text-xs text-boutique-700 hover:underline">${u.active ? 'Deactivate' : 'Activate'}</button><button onclick="deleteStaff(${u.id}, '${u.name.replace(/'/g, "\\'")}')" class="text-xs text-red-600 hover:underline">Delete</button>`}</td>
+            <td class="px-6 py-4 space-x-2">${String(u.id) === String(currentUser.id) ? '<span class="text-xs text-gray-400">Current account</span>' : `<button onclick="toggleStaff(${jsArg(u.id)}, ${u.active})" class="text-xs text-boutique-700 hover:underline">${u.active ? 'Deactivate' : 'Activate'}</button><button onclick="deleteStaff(${jsArg(u.id)}, ${jsArg(u.name)})" class="text-xs text-red-600 hover:underline">Delete</button>`}</td>
           </tr>`).join('') || '<tr><td class="px-6 py-4 text-gray-400" colspan="5">No staff yet.</td></tr>';
       } catch (err) {
         tbody.innerHTML = `<tr><td class="px-6 py-4 text-red-600" colspan="4">${err.message}</td></tr>`;

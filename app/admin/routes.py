@@ -1,14 +1,18 @@
 """Google Sheets-backed staff administration."""
 import json
 import secrets
-import string
 
 from flask import Blueprint, jsonify, request, session
 from werkzeug.security import generate_password_hash
 
-from app.sheets_db import append_record, delete_record, find_record_by, list_records, update_record
+from app.products.routes import PRODUCT_HEADERS, _normalize_product
+from app.sheets_db import append_record, delete_record, ensure_headers, find_record_by, list_records, update_record
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/api/admin")
+SUBMISSION_HEADERS = [
+    "id", "type", "batch_id", "data_json", "status", "submitted_by",
+    "submitted_by_name", "created_at", "reviewed_by",
+]
 
 
 def _authenticated():
@@ -34,11 +38,6 @@ def _find_staff(identifier):
     return None
 
 
-def _temporary_password(length=12):
-    alphabet = string.ascii_letters + string.digits + "!@#$%"
-    return "".join(secrets.choice(alphabet) for _ in range(length))
-
-
 @admin_bp.get("/staff")
 def staff_list():
     if not _owner_required():
@@ -60,25 +59,24 @@ def staff_create():
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
     email = str(data.get("email", "")).strip().lower()
+    password = str(data.get("password", ""))
     role = str(data.get("role", "staff")).strip().upper()
     if role == "ADMIN":
         role = "OWNER"
-    if not name or "@" not in email:
-        return jsonify({"error": "A valid name and email are required."}), 400
+    if not name or "@" not in email or len(password) < 8:
+        return jsonify({"error": "A valid name, email, and password of at least 8 characters are required."}), 400
     if role not in {"STAFF", "OWNER"}:
         return jsonify({"error": "Role must be STAFF or OWNER."}), 400
     if find_record_by("Staff", "email", email):
         return jsonify({"error": "A staff account with this email already exists."}), 409
 
-    temporary = _temporary_password()
     record = {
         "id": secrets.token_hex(8), "name": name, "email": email,
-        "password": generate_password_hash(temporary, method="scrypt"),
+        "password": generate_password_hash(password, method="scrypt"),
         "password_hash": "", "role": role, "is_active": "TRUE", "active": "TRUE",
-        "must_change_password": "TRUE",
     }
     append_record("Staff", record, list(record.keys()))
-    return jsonify({"success": True, "staff": {"id": record["id"], "name": name, "email": email, "role": role}, "temporary_password": temporary}), 201
+    return jsonify({"success": True, "staff": {"id": record["id"], "name": name, "email": email, "role": role}}), 201
 
 
 @admin_bp.patch("/staff/<identifier>/status")
@@ -113,6 +111,7 @@ def submissions_list():
     if not _authenticated():
         return jsonify({"error": "Login required."}), 401
 
+    ensure_headers("Submissions", SUBMISSION_HEADERS)
     result = []
     for row in list_records("Submissions"):
         if str(row.get("type") or "").lower() not in {"product", "product_submission"}:
@@ -125,7 +124,7 @@ def submissions_list():
             "id": row.get("id") or row.get("_row_number"),
             "payload": payload,
             "status": row.get("status") or "pending",
-            "submitted_by_name": row.get("submitted_by") or "Staff",
+            "submitted_by_name": row.get("submitted_by_name") or row.get("submitted_by") or "Staff",
         })
     return jsonify(result), 200
 
@@ -135,6 +134,7 @@ def review_submission(identifier):
     if not _owner_required():
         return jsonify({"error": "Owner access required."}), 403
 
+    ensure_headers("Submissions", SUBMISSION_HEADERS)
     row = next((item for item in list_records("Submissions")
                 if str(item.get("id") or item.get("_row_number")) == str(identifier)), None)
     if not row:
@@ -143,8 +143,20 @@ def review_submission(identifier):
         return jsonify({"error": "This submission has already been reviewed."}), 409
 
     approve = bool((request.get_json(silent=True) or {}).get("approve"))
+    if approve:
+        try:
+            product = _normalize_product(json.loads(row.get("data_json") or "{}"))
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            return jsonify({"error": f"Could not approve this product: {exc}"}), 400
+        if any(
+            str(existing.get("sku", "")).strip().lower() == product["sku"].lower()
+            for existing in list_records("Products")
+        ):
+            return jsonify({"error": "A product with this SKU already exists."}), 409
+        append_record("Products", product, PRODUCT_HEADERS)
+
     update_record("Submissions", row["_row_number"], {
         "status": "approved" if approve else "rejected",
-        "reviewed_by": session.get("staff_email", "owner"),
+        "reviewed_by": session.get("staff_email") or session.get("staff_id") or "owner",
     })
     return jsonify({"success": True, "status": "approved" if approve else "rejected"}), 200

@@ -2,6 +2,7 @@
 import json
 import os
 import secrets
+import time
 import uuid
 
 import requests
@@ -10,7 +11,7 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2.service_account import Credentials
 from werkzeug.utils import secure_filename
 
-from app.sheets_db import append_record, list_records
+from app.sheets_db import append_record, ensure_headers, list_records
 
 products_bp = Blueprint("products", __name__, url_prefix="/api/products")
 MAX_BATCH_SIZE = 50
@@ -26,6 +27,10 @@ PRODUCT_HEADERS = [
     "id", "name", "sku", "barcode", "category", "price", "size", "colour",
     "age_range", "stock_qty", "description", "photo_urls", "sale_amount",
     "is_active", "created_at",
+]
+SUBMISSION_HEADERS = [
+    "id", "type", "batch_id", "data_json", "status", "submitted_by",
+    "submitted_by_name", "created_at", "reviewed_by",
 ]
 
 
@@ -316,6 +321,70 @@ def create_product_batch():
     for product in products:
         append_record("Products", product, PRODUCT_HEADERS)
     return jsonify({"success": True, "created": len(products), "ids": [item["id"] for item in products]}), 201
+
+
+@products_bp.post("/submissions", strict_slashes=False)
+def create_product_submission():
+    if not _staff_required():
+        return jsonify({"error": "Staff login required."}), 401
+    data = request.get_json(silent=True) or {}
+    try:
+        product = _normalize_product(data)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    submission_id = secrets.token_hex(8)
+    append_record("Submissions", {
+        "id": submission_id,
+        "type": "product",
+        "batch_id": "",
+        "data_json": json.dumps(product),
+        "status": "pending",
+        "submitted_by": session.get("staff_email") or session.get("staff_id"),
+        "submitted_by_name": session.get("staff_name", ""),
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "reviewed_by": "",
+    }, SUBMISSION_HEADERS)
+    return jsonify({"success": True, "id": submission_id}), 201
+
+
+@products_bp.post("/submissions/batch", strict_slashes=False)
+def create_product_submission_batch():
+    if not _staff_required():
+        return jsonify({"error": "Staff login required."}), 401
+    data = request.get_json(silent=True) or {}
+    batch_id = _clean_text(data.get("batch_id"))
+    items = data.get("products")
+    if not batch_id or not isinstance(items, list) or not items:
+        return jsonify({"error": "batch_id and a non-empty products list are required."}), 400
+    if len(items) > MAX_BATCH_SIZE:
+        return jsonify({"error": f"a batch can contain at most {MAX_BATCH_SIZE} products"}), 400
+
+    ensure_headers("Submissions", SUBMISSION_HEADERS)
+    existing = list_records("Submissions")
+    if any(str(row.get("batch_id", "")) == batch_id for row in existing):
+        return jsonify({"success": True, "created": 0, "duplicate": True}), 200
+    try:
+        products = [_normalize_product(item) for item in items]
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    ids = []
+    for product in products:
+        submission_id = secrets.token_hex(8)
+        ids.append(submission_id)
+        append_record("Submissions", {
+            "id": submission_id,
+            "type": "product",
+            "batch_id": batch_id,
+            "data_json": json.dumps(product),
+            "status": "pending",
+            "submitted_by": session.get("staff_email") or session.get("staff_id"),
+            "submitted_by_name": session.get("staff_name", ""),
+            "created_at": timestamp,
+            "reviewed_by": "",
+        }, SUBMISSION_HEADERS)
+    return jsonify({"success": True, "created": len(products), "ids": ids}), 201
 
 
 @products_bp.get("/lookup", strict_slashes=False)

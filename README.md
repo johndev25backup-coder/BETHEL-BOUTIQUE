@@ -109,6 +109,11 @@ not returned to the browser. Cash on delivery is supported; mobile money
 returns a configuration error unless `PAYMENT_MOCK_MODE=true` is explicitly
 enabled for a demo.
 
+Staff and owner dashboards use the same Sheets data for customer records,
+orders, shifts, walk-in cash sales, stock counts, product submissions,
+approvals, and reports. The owner-created staff account password is the one
+entered in the dashboard and is stored hashed.
+
 ## What's stubbed out (on purpose, per your request)
 
 - `app/payments/providers.py` — MTN MoMo, Airtel Money, and M-Pesa each have
