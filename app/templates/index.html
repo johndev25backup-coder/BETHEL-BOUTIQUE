@@ -9,11 +9,11 @@
   <meta name="apple-mobile-web-app-title" content="Bethel Boutique">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="description" content="Bethel Boutique retail management dashboard and shopping app for desktop, Android, and iPhone.">
+  <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/static/icon.svg">
   <title>BETHEL BOUTIQUE – Business Manager</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=Syne:wght@700&display=swap" rel="stylesheet">
   <script>
     tailwind.config = {
       theme: {
@@ -30,10 +30,10 @@
     }
   </script>
   <style>
-    body { font-family: 'Montserrat', sans-serif; letter-spacing: 0.01em; }
-    input, textarea, select, button { font-family: 'Montserrat', sans-serif; letter-spacing: normal; }
-    .font-title { font-family: 'Syne', sans-serif; font-weight: 700; letter-spacing: 0.01em; }
-    .font-subtitle { font-family: 'Montserrat', sans-serif; letter-spacing: normal; }
+    body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: 0.01em; }
+    input, textarea, select, button { font-family: inherit; letter-spacing: normal; }
+    .font-title { font-weight: 700; letter-spacing: 0.01em; }
+    .font-subtitle { font-family: inherit; letter-spacing: normal; }
     .sidebar-link.active { background-color: #f8c6e7; color: #ce2278; border-right: 3px solid #27e941; }
     .card { transition: all 0.2s ease; }
     .card:hover { transform: translateY(-2px); box-shadow: 0 10px 25px -5px rgb(0 0 0 / 0.08); }
@@ -41,6 +41,33 @@
     .btn-google { display: flex; align-items: center; justify-content: center; gap: 0.5rem; }
     .gold-3d { color: #f8d477; text-shadow: 1px 1px 0 #8b5a16, 2px 2px 0 #6b4210, 0 0 18px rgb(255 220 120 / 0.45); }
     .splash-pink { background: radial-gradient(circle at top, #f79ac7 0%, #d94e91 42%, #8b245f 100%); }
+    @media (max-width: 767px) {
+      #app { flex-direction: column; height: 100dvh; min-height: 0; overflow: hidden; }
+      #app > aside { width: 100%; flex: 0 0 auto; border-right: 0; }
+      #app > aside > div:first-child { padding: 0.65rem 1rem; }
+      #app > aside > div:first-child h1 { font-size: 1.1rem; }
+      #app > aside > nav { display: flex; flex: 0 0 auto; gap: 0.25rem; padding: 0.35rem 0.5rem; overflow-x: auto; overflow-y: hidden; white-space: nowrap; -webkit-overflow-scrolling: touch; }
+      #app > aside > nav > a, #admin-nav > a { flex: 0 0 auto; padding: 0.6rem 0.75rem; }
+      #admin-nav { display: contents; }
+      #admin-nav > div { display: none; }
+      #app > aside > div:last-child { display: flex; align-items: center; gap: 0.75rem; padding: 0.35rem 0.75rem; }
+      #app > aside > div:last-child > div { flex: 1; min-width: 0; margin-bottom: 0; }
+      #app > aside > div:last-child > button { width: auto; flex: 0 0 auto; }
+      #app > main { width: 100%; min-width: 0; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+      #app > main > header { gap: 0.5rem; padding: 0.65rem 0.85rem; }
+      #connectivity-status { flex-wrap: wrap; justify-content: flex-end; gap: 0.35rem; }
+      #app > main > div { padding: 1rem; }
+      #guest-shop { padding: 1rem; }
+      #guest-search, #guest-category { width: 100%; min-width: 0; }
+      #guest-shop > div:first-child > .flex:last-child { width: 100%; flex-direction: column; }
+      #product-code-lookup { min-width: 0; }
+      #product-code-lookup + button, #product-code-lookup + button + button { padding-left: 0.6rem; padding-right: 0.6rem; }
+      #products > div.bg-white, #product-submissions-panel, #customers > div.bg-white, #orders > div.bg-white, #staff > div.bg-white { overflow-x: auto; }
+      #products table { min-width: 850px; }
+      #product-submissions-panel table, #customers table, #orders table, #staff table { min-width: 650px; }
+      input:not([type="checkbox"]):not([type="file"]), textarea, select { font-size: 16px; }
+      button { min-height: 42px; }
+    }
     @media print {
       body * { visibility: hidden !important; }
       #reports, #reports * { visibility: visible !important; }
@@ -127,7 +154,7 @@
       <section id="guest-shop" class="mt-8 bg-white/95 rounded-2xl shadow-xl p-5">
         <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-5">
           <div><h2 class="font-subtitle text-xl text-gray-800">Browse the collection</h2><p class="text-sm text-gray-500">Shop first. Create an account only when you are ready to place your order.</p><p id="guest-connectivity-label" class="text-xs text-green-700 mt-1">Online</p></div>
-          <div class="flex gap-2"><input id="guest-search" oninput="loadGuestShop()" placeholder="Search products" class="px-3 py-2 border border-boutique-200 rounded-lg text-sm"><select id="guest-category" onchange="loadGuestShop()" class="px-3 py-2 border border-boutique-200 rounded-lg text-sm"><option value="">All categories</option></select></div>
+          <div class="flex gap-2"><input id="guest-search" oninput="scheduleGuestShopLoad()" placeholder="Search products" class="px-3 py-2 border border-boutique-200 rounded-lg text-sm"><select id="guest-category" onchange="scheduleGuestShopLoad()" class="px-3 py-2 border border-boutique-200 rounded-lg text-sm"><option value="">All categories</option></select></div>
         </div>
         <div class="grid grid-cols-1 lg:grid-cols-4 gap-5">
           <div id="guest-product-grid" class="lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4"></div>
@@ -463,6 +490,8 @@
     let cart = [];
     let productCache = [];
     let guestProducts = [];
+    let guestCatalog = null;
+    let guestShopSearchTimer = null;
     let lastCustomerOrderId = null;
     const PRODUCT_CATALOG_CACHE_KEY = 'bethel-product-catalog-v1';
     const PRODUCT_BATCH_QUEUE_KEY = 'bethel-product-batches-v1';
@@ -493,8 +522,8 @@
     async function loadGuestShop() {
       const search = document.getElementById('guest-search').value.trim();
       const category = document.getElementById('guest-category').value;
-      const catalog = await apiGet('/api/products');
-      guestProducts = catalog.filter(product => (!search || product.name.toLowerCase().includes(search.toLowerCase())) && (!category || product.category === category));
+      if (!guestCatalog) guestCatalog = await apiGet('/api/products');
+      guestProducts = guestCatalog.filter(product => (!search || product.name.toLowerCase().includes(search.toLowerCase())) && (!category || product.category === category));
       const categorySelect = document.getElementById('guest-category');
       if (categorySelect.options.length === 1) {
         [...new Set(guestProducts.map(p => p.category))].forEach(categoryName => categorySelect.add(new Option(categoryName, categoryName)));
@@ -505,6 +534,15 @@
         document.getElementById('guest-cart').textContent = 'Cart and checkout are available when you reconnect.';
         document.getElementById('guest-total').textContent = fmt(0);
       }
+    }
+
+    function scheduleGuestShopLoad() {
+      clearTimeout(guestShopSearchTimer);
+      guestShopSearchTimer = setTimeout(() => {
+        loadGuestShop().catch(err => {
+          document.getElementById('guest-product-grid').textContent = err.message;
+        });
+      }, 250);
     }
 
     async function addGuestCart(variantId) { if (!navigator.onLine) return; await apiPost('/api/cart/add', {variant_id: variantId, quantity: 1}); await renderGuestCart(); }
@@ -596,18 +634,30 @@
     }
 
     async function tryRestoreSession() {
+      let restored = false;
       try {
         const res = await fetch('/api/auth/me');
         if (res.ok) {
           currentUser = await res.json();
           showApp();
+          restored = true;
         }
       } catch (err) {
         if (!navigator.onLine) {
           try {
             currentUser = JSON.parse(localStorage.getItem(OFFLINE_USER_CACHE_KEY) || 'null');
-            if (currentUser && currentUser.id && currentUser.role) showApp();
+            if (currentUser && currentUser.id && currentUser.role) {
+              showApp();
+              restored = true;
+            }
           } catch (cacheError) { currentUser = null; }
+        }
+      }
+      if (!restored) {
+        try {
+          await loadGuestShop();
+        } catch (err) {
+          document.getElementById('guest-product-grid').textContent = err.message;
         }
       }
     }
@@ -911,7 +961,12 @@
       updateConnectivityStatus();
       const refreshForConnectivity = () => {
         updateConnectivityStatus();
-        if (!document.getElementById('login-page').classList.contains('hidden')) loadGuestShop();
+        if (navigator.onLine && !document.getElementById('login-page').classList.contains('hidden')) {
+          guestCatalog = null;
+          loadGuestShop().catch(err => {
+            document.getElementById('guest-product-grid').textContent = err.message;
+          });
+        }
         if (currentUser && currentUser.role === 'client' && !document.getElementById('customer-dashboard').classList.contains('hidden')) loadCustomerShop();
       };
       window.addEventListener('online', refreshForConnectivity);
@@ -1429,7 +1484,6 @@
     initProductEntries();
     initializeConnectivity();
     setLoginTab('staff');
-    loadGuestShop();
     tryRestoreSession();
   </script>
 </body>
