@@ -2,9 +2,9 @@ import os
 
 class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-key")
-    SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL", "sqlite:///fallback.db")
+    SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL", "sqlite:///bethel_boutique.db")
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    GOOGLE_SHEET_NAME = os.environ.get("GOOGLE_SHEET_NAME", "AppDatabase")
+    SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True, "pool_recycle": 300}
     GOOGLE_SERVICE_ACCOUNT_JSON = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
     
     # Use /tmp for writable storage in Vercel's serverless environment

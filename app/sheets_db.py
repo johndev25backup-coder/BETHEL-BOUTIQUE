@@ -1,145 +1,96 @@
-"""Google Sheets access helpers for Bethel Boutique."""
-import json
-import os
-import threading
+"""PostgreSQL-backed compatibility store for the former worksheet records."""
+from sqlalchemy import UniqueConstraint, select
 
-import gspread
-from google.oauth2.service_account import Credentials
-
-_client_lock = threading.Lock()
-_spreadsheet = None
+from app.extensions import db
 
 
-def get_spreadsheet():
-    """Return the configured Bethel Boutique spreadsheet."""
-    global _spreadsheet
-    if _spreadsheet is not None:
-        return _spreadsheet
+class StoredRecord(db.Model):
+    __tablename__ = "app_records"
+    __table_args__ = (
+        UniqueConstraint("collection", "source_row", name="uq_app_records_source_row"),
+    )
 
-    raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-    if not raw:
-        raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON is not configured.")
+    id = db.Column(db.Integer, primary_key=True)
+    collection = db.Column(db.String(80), nullable=False, index=True)
+    data = db.Column(db.JSON, nullable=False)
+    source_row = db.Column(db.Integer, nullable=True)
 
+
+def _record_data(record):
+    return dict(record.data) | {"_row_number": record.id}
+
+
+def _commit():
     try:
-        service_account = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON.") from exc
-
-    if isinstance(service_account.get("private_key"), str):
-        service_account["private_key"] = service_account["private_key"].replace("\\n", "\n")
-
-    scopes = [
-        "https://www.googleapis.com/auth/spreadsheets",
-        "https://www.googleapis.com/auth/drive",
-    ]
-    credentials = Credentials.from_service_account_info(service_account, scopes=scopes)
-    client = gspread.authorize(credentials)
-
-    sheet_id = os.environ.get("GOOGLE_SHEET_ID", "").strip()
-    sheet_name = os.environ.get("GOOGLE_SHEET_NAME", "bethel_boutique.db").strip()
-
-    with _client_lock:
-        if _spreadsheet is None:
-            _spreadsheet = client.open_by_key(sheet_id) if sheet_id else client.open(sheet_name)
-    return _spreadsheet
-
-
-def get_worksheet(name):
-    return get_spreadsheet().worksheet(name)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
 
 
 def find_record_by(worksheet_name, field, value):
-    """Find one record by a case-insensitive header and exact normalized value."""
-    ws = get_worksheet(worksheet_name)
-    values = ws.get_all_values()
-    if not values:
-        return None
-
-    headers = [str(item).strip().lower() for item in values[0]]
-    field_name = str(field).strip().lower()
-    if field_name not in headers:
-        raise RuntimeError(
-            f"Column '{field}' was not found in worksheet '{worksheet_name}'."
-        )
-
-    field_index = headers.index(field_name)
-    target = str(value).strip().lower() if field_name == "email" else str(value).strip()
-
-    for row_number, row in enumerate(values[1:], start=2):
-        padded = row + [""] * max(0, len(headers) - len(row))
-        cell = str(padded[field_index]).strip()
-        candidate = cell.lower() if field_name == "email" else cell
+    """Find one record by a case-insensitive email or exact normalized value."""
+    records = db.session.scalars(
+        select(StoredRecord)
+        .where(StoredRecord.collection == worksheet_name)
+        .order_by(StoredRecord.id)
+    )
+    target = str(value).strip()
+    if field.lower() == "email":
+        target = target.lower()
+    for record in records:
+        candidate = str(record.data.get(field, "")).strip()
+        if field.lower() == "email":
+            candidate = candidate.lower()
         if candidate == target:
-            return {
-                headers[i]: (padded[i] if i < len(padded) else "")
-                for i in range(len(headers))
-            } | {"_row_number": row_number}
-
+            return _record_data(record)
     return None
 
 
 def update_record_field(worksheet_name, row_number, field, value):
-    """Update a single cell identified by its header name."""
-    ws = get_worksheet(worksheet_name)
-    headers = [str(item).strip().lower() for item in ws.row_values(1)]
-    field_name = str(field).strip().lower()
-    if field_name not in headers:
-        raise RuntimeError(
-            f"Column '{field}' was not found in worksheet '{worksheet_name}'."
-        )
-    ws.update_cell(int(row_number), headers.index(field_name) + 1, value)
+    record = db.session.get(StoredRecord, int(row_number))
+    if not record or record.collection != worksheet_name:
+        raise LookupError(f"Record {row_number} was not found in {worksheet_name}.")
+    record.data = dict(record.data) | {field.lower(): value}
+    _commit()
 
 
 def ensure_headers(worksheet_name, required_headers):
-    """Ensure a worksheet has the required header columns without deleting data."""
-    try:
-        ws = get_worksheet(worksheet_name)
-    except Exception:
-        ws = get_spreadsheet().add_worksheet(title=worksheet_name, rows=1000, cols=max(20, len(required_headers)))
-    headers = [str(x).strip() for x in ws.row_values(1)]
-    if not headers:
-        ws.update('A1', [required_headers])
-        return ws, required_headers
-    missing = [h for h in required_headers if h.lower() not in {x.lower() for x in headers}]
-    if missing:
-        start = len(headers) + 1
-        ws.update_cell(1, start, missing[0])
-        for offset, header in enumerate(missing[1:], start=1):
-            ws.update_cell(1, start + offset, header)
-        headers.extend(missing)
-    return ws, headers
+    """Retained for route compatibility; PostgreSQL records require no headers."""
+    return None, required_headers
+
 
 def append_record(worksheet_name, record, required_headers=None):
-    ws, headers = ensure_headers(worksheet_name, required_headers or list(record.keys()))
-    row = [record.get(h, '') for h in headers]
-    ws.append_row(row, value_input_option='USER_ENTERED')
-    return len(ws.get_all_values())
+    if not isinstance(record, dict):
+        raise ValueError("record must be a mapping")
+    stored = StoredRecord(collection=worksheet_name, data=dict(record))
+    db.session.add(stored)
+    db.session.flush()
+    row_number = stored.id
+    _commit()
+    return row_number
+
 
 def list_records(worksheet_name):
-    ws = get_worksheet(worksheet_name)
-    values = ws.get_all_values()
-    if not values:
-        return []
-    headers = [str(x).strip().lower() for x in values[0]]
-    result = []
-    for row_number, row in enumerate(values[1:], start=2):
-        if not any(str(v).strip() for v in row):
-            continue
-        padded = row + [''] * max(0, len(headers)-len(row))
-        item = {headers[i]: padded[i] for i in range(len(headers))}
-        item['_row_number'] = row_number
-        result.append(item)
-    return result
+    records = db.session.scalars(
+        select(StoredRecord)
+        .where(StoredRecord.collection == worksheet_name)
+        .order_by(StoredRecord.id)
+    )
+    return [_record_data(record) for record in records]
+
 
 def update_record(worksheet_name, row_number, values):
-    ws = get_worksheet(worksheet_name)
-    headers = [str(x).strip().lower() for x in ws.row_values(1)]
-    for key, value in values.items():
-        key = key.lower()
-        if key not in headers:
-            ws.update_cell(1, len(headers)+1, key)
-            headers.append(key)
-        ws.update_cell(int(row_number), headers.index(key)+1, value)
+    record = db.session.get(StoredRecord, int(row_number))
+    if not record or record.collection != worksheet_name:
+        raise LookupError(f"Record {row_number} was not found in {worksheet_name}.")
+    record.data = dict(record.data) | {str(key).lower(): value for key, value in values.items()}
+    _commit()
+
 
 def delete_record(worksheet_name, row_number):
-    get_worksheet(worksheet_name).delete_rows(int(row_number))
+    record = db.session.get(StoredRecord, int(row_number))
+    if not record or record.collection != worksheet_name:
+        raise LookupError(f"Record {row_number} was not found in {worksheet_name}.")
+    db.session.delete(record)
+    _commit()

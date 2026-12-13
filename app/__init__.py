@@ -2,12 +2,22 @@ import os
 from flask import Flask, render_template, jsonify, request
 
 from app.config import Config
-from app.extensions import limiter, login_manager
+from app.extensions import db, limiter, login_manager
 
 
 def create_app(config_class=Config):
     app = Flask(__name__, template_folder="templates", static_folder="static")
     app.config.from_object(config_class)
+
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if os.environ.get("VERCEL") == "1" and not database_url:
+        raise RuntimeError("Set DATABASE_URL to a managed PostgreSQL connection string in Vercel.")
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql+psycopg://" + database_url[len("postgres://"):]
+    elif database_url.startswith("postgresql://"):
+        database_url = "postgresql+psycopg://" + database_url[len("postgresql://"):]
+    if database_url:
+        app.config["SQLALCHEMY_DATABASE_URI"] = database_url
 
     secret = os.environ.get("SECRET_KEY", "").strip()
     if not secret or secret == "dev-secret-key":
@@ -20,6 +30,7 @@ def create_app(config_class=Config):
         PERMANENT_SESSION_LIFETIME=60 * 60 * 8,
     )
 
+    db.init_app(app)
     login_manager.init_app(app)
     limiter.init_app(app)
 
@@ -37,6 +48,9 @@ def create_app(config_class=Config):
     app.register_blueprint(products_bp)
     app.register_blueprint(customer_bp)
     app.register_blueprint(staff_bp)
+
+    with app.app_context():
+        db.create_all()
 
     @app.get("/")
     def home():
