@@ -106,6 +106,7 @@ class CustomerApiTests(unittest.TestCase):
     def test_customer_catalog_and_checkout_flow(self):
         catalog = self.client.get("/api/products").get_json()
         self.assertEqual(catalog[0]["variants"][0]["id"], "dress-1")
+        self.assertEqual(catalog[0]["rating"], {"average": 0, "count": 0})
 
         added = self.client.post("/api/cart/add", json={"variant_id": "dress-1", "quantity": 2})
         self.assertEqual(added.status_code, 200, added.get_data(as_text=True))

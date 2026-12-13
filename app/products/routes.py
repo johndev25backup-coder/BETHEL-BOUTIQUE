@@ -234,6 +234,7 @@ def _product_response(row):
         "images": photo_urls,
         "photo_urls": photo_urls,
         "variants": [variant],
+        "rating": {"average": 0, "count": 0},
         "sale_amount": sale_amount,
         "on_sale": sale_amount > 0,
         "is_active": str(row.get("is_active", "TRUE")).upper() not in {"FALSE", "0", "NO"},

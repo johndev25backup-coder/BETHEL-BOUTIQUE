@@ -927,7 +927,8 @@
           const photoCell = p.images[0] ? '<img src="' + p.images[0] + '" alt="' + p.name + '" class="w-12 h-12 object-cover rounded-lg">' : '<span class="text-gray-400">No photo</span>';
           const stockClass = v.available_stock > 0 ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700';
           const stockLabel = v.available_stock > 0 ? 'In Stock' : 'Out of Stock';
-          const ratingText = p.rating.average ? p.rating.average + '/5 (' + p.rating.count + ')' : 'No ratings';
+          const rating = p.rating || {average: 0, count: 0};
+          const ratingText = rating.average ? rating.average + '/5 (' + rating.count + ')' : 'No ratings';
           return `<tr>
             <td class="px-6 py-4 font-medium">${productLabel}</td>
             <td class="px-6 py-4">${photoCell}</td>
