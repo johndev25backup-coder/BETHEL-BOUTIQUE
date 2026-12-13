@@ -120,6 +120,22 @@ def _drive_credentials():
     return credentials
 
 
+def _drive_error_details(response):
+    try:
+        payload = response.json()
+    except (ValueError, AttributeError):
+        payload = {}
+    error = payload.get("error", {}) if isinstance(payload, dict) else {}
+    if not isinstance(error, dict):
+        return set(), ""
+    reasons = {
+        item.get("reason")
+        for item in error.get("errors", [])
+        if isinstance(item, dict) and item.get("reason")
+    }
+    return reasons, _clean_text(error.get("message"))[:300]
+
+
 def _upload_photo_to_drive(photo, credentials):
     original_name = secure_filename(photo.filename or "")
     if not original_name:
@@ -165,36 +181,31 @@ def _upload_photo_to_drive(photo, credentials):
         timeout=25,
     )
     if not response.ok:
-        try:
-            payload = response.json()
-        except (ValueError, AttributeError):
-            payload = {}
-        error = payload.get("error", {}) if isinstance(payload, dict) else {}
-        if not isinstance(error, dict):
-            error = {}
-        reasons = {
-            item.get("reason")
-            for item in error.get("errors", [])
-            if isinstance(item, dict) and item.get("reason")
-        }
+        reasons, message = _drive_error_details(response)
         current_app.logger.error(
             "Google Drive photo upload failed: status=%s reasons=%s message=%s",
             response.status_code,
             sorted(reasons),
-            error.get("message", ""),
+            message,
         )
         if "storageQuotaExceeded" in reasons:
             raise RuntimeError(
-                "Google Drive cannot store photos in the service account's own "
-                "drive. Configure GOOGLE_DRIVE_UPLOAD_FOLDER_ID with a shared folder."
+                "Google Drive storage quota was exceeded. Put the configured folder "
+                "in a Shared Drive and add the service account as a member with "
+                "permission to add files."
             )
         if "accessNotConfigured" in reasons:
             raise RuntimeError("Enable the Google Drive API for the configured Google Cloud project.")
         if reasons.intersection({"insufficientPermissions", "teamDriveMembershipRequired"}):
             raise RuntimeError(
-                "The Google service account needs Editor access to the configured photo folder."
+                "Add the Google service account to the Shared Drive containing the "
+                "configured photo folder with permission to add files."
             )
-        raise RuntimeError("Photo storage service could not save the image.")
+        detail = f" ({message})" if message else ""
+        raise RuntimeError(
+            f"Google Drive rejected the photo upload (HTTP {response.status_code}){detail}. "
+            "Check the Drive API, Shared Drive membership, folder ID, and Vercel service-account configuration."
+        )
 
     file_id = response.json().get("id")
     if not file_id:
@@ -208,8 +219,19 @@ def _upload_photo_to_drive(photo, credentials):
         timeout=15,
     )
     if not permission_response.ok:
-        current_app.logger.error("Google Drive photo permission setup failed: %s", permission_response.status_code)
-        raise RuntimeError("Photo was stored but could not be made visible to the shop.")
+        reasons, message = _drive_error_details(permission_response)
+        current_app.logger.error(
+            "Google Drive photo permission setup failed: status=%s reasons=%s message=%s",
+            permission_response.status_code,
+            sorted(reasons),
+            message,
+        )
+        detail = f" ({message})" if message else ""
+        raise RuntimeError(
+            "Photo was uploaded to Drive, but its public viewing permission was rejected "
+            f"(HTTP {permission_response.status_code}){detail}. Check the Shared Drive's "
+            "sharing policy; the shop needs public read-only access to product images."
+        )
 
     return f"https://drive.google.com/uc?export=view&id={file_id}"
 

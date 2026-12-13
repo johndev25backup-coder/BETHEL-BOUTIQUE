@@ -287,6 +287,33 @@ class StaffApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertIn("GOOGLE_DRIVE_UPLOAD_FOLDER_ID", response.get_json()["error"])
 
+    def test_photo_upload_surfaces_drive_rejection_reason(self):
+        self._login()
+
+        class DriveErrorResponse:
+            ok = False
+            status_code = 403
+
+            @staticmethod
+            def json():
+                return {"error": {
+                    "message": "Service Accounts do not have storage quota.",
+                    "errors": [{"reason": "storageQuotaExceeded"}],
+                }}
+
+        with patch.dict(os.environ, {"GOOGLE_DRIVE_UPLOAD_FOLDER_ID": "folder-id"}), \
+                patch("app.products.routes._drive_credentials", return_value=SimpleNamespace(token="token")), \
+                patch("app.products.routes.requests.post", return_value=DriveErrorResponse()):
+            response = self.client.post(
+                "/api/products/upload",
+                data={"photos": (BytesIO(b"image data"), "dress.jpg", "image/jpeg")},
+                content_type="multipart/form-data",
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("Shared Drive", response.get_json()["error"])
+        self.assertIn("permission to add files", response.get_json()["error"])
+
     def test_customer_cannot_use_staff_management_api(self):
         with self.client.session_transaction() as browser_session:
             browser_session.update({"authenticated": True, "account_type": "customer"})
