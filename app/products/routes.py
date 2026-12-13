@@ -131,8 +131,12 @@ def _upload_photo_to_drive(photo, credentials):
     boundary = "bethel_" + uuid.uuid4().hex
     metadata = {"name": f"{uuid.uuid4().hex}_{original_name}"}
     folder_id = os.environ.get("GOOGLE_DRIVE_UPLOAD_FOLDER_ID", "").strip()
-    if folder_id:
-        metadata["parents"] = [folder_id]
+    if not folder_id:
+        raise RuntimeError(
+            "Photo uploads require GOOGLE_DRIVE_UPLOAD_FOLDER_ID to point to a "
+            "Drive folder shared with the service account as an editor."
+        )
+    metadata["parents"] = [folder_id]
 
     body = (
         f"--{boundary}\r\n"
@@ -144,7 +148,7 @@ def _upload_photo_to_drive(photo, credentials):
 
     response = requests.post(
         "https://www.googleapis.com/upload/drive/v3/files",
-        params={"uploadType": "multipart", "fields": "id"},
+        params={"uploadType": "multipart", "fields": "id", "supportsAllDrives": "true"},
         headers={
             "Authorization": f"Bearer {credentials.token}",
             "Content-Type": f"multipart/related; boundary={boundary}",
@@ -153,7 +157,35 @@ def _upload_photo_to_drive(photo, credentials):
         timeout=25,
     )
     if not response.ok:
-        current_app.logger.error("Google Drive photo upload failed: %s", response.status_code)
+        try:
+            payload = response.json()
+        except (ValueError, AttributeError):
+            payload = {}
+        error = payload.get("error", {}) if isinstance(payload, dict) else {}
+        if not isinstance(error, dict):
+            error = {}
+        reasons = {
+            item.get("reason")
+            for item in error.get("errors", [])
+            if isinstance(item, dict) and item.get("reason")
+        }
+        current_app.logger.error(
+            "Google Drive photo upload failed: status=%s reasons=%s message=%s",
+            response.status_code,
+            sorted(reasons),
+            error.get("message", ""),
+        )
+        if "storageQuotaExceeded" in reasons:
+            raise RuntimeError(
+                "Google Drive cannot store photos in the service account's own "
+                "drive. Configure GOOGLE_DRIVE_UPLOAD_FOLDER_ID with a shared folder."
+            )
+        if "accessNotConfigured" in reasons:
+            raise RuntimeError("Enable the Google Drive API for the configured Google Cloud project.")
+        if reasons.intersection({"insufficientPermissions", "teamDriveMembershipRequired"}):
+            raise RuntimeError(
+                "The Google service account needs Editor access to the configured photo folder."
+            )
         raise RuntimeError("Photo storage service could not save the image.")
 
     file_id = response.json().get("id")
@@ -162,7 +194,7 @@ def _upload_photo_to_drive(photo, credentials):
 
     permission_response = requests.post(
         f"https://www.googleapis.com/drive/v3/files/{file_id}/permissions",
-        params={"fields": "id"},
+        params={"fields": "id", "supportsAllDrives": "true"},
         headers={"Authorization": f"Bearer {credentials.token}"},
         json={"type": "anyone", "role": "reader"},
         timeout=15,

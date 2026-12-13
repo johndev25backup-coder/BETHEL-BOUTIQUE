@@ -114,6 +114,14 @@ orders, shifts, walk-in cash sales, stock counts, product submissions,
 approvals, and reports. The owner-created staff account password is the one
 entered in the dashboard and is stored hashed.
 
+Product photo uploads require the Google Drive API to be enabled and
+`GOOGLE_DRIVE_UPLOAD_FOLDER_ID` to identify a folder shared with the configured
+service account as an Editor. Use a shared folder rather than the service
+account's own Drive storage. The Drive sharing policy must allow public
+read-only access for product images. Product batches can still be saved or
+submitted for approval if a photo upload fails; the UI reports that the photo
+was skipped.
+
 ## What's stubbed out (on purpose, per your request)
 
 - `app/payments/providers.py` — MTN MoMo, Airtel Money, and M-Pesa each have

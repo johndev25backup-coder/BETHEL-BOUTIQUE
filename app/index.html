@@ -1049,14 +1049,19 @@
           return;
         }
 
+        let photoUploadWarning = '';
         for (const product of products) {
           if (product.photos.length) {
-            const uploadBody = new FormData();
-            product.photos.forEach(photo => uploadBody.append('photos', photo));
-            const uploadResponse = await fetch('/api/products/upload', {method: 'POST', body: uploadBody});
-            const uploadResult = await uploadResponse.json();
-            if (!uploadResponse.ok) throw new Error(uploadResult.error || 'Photo upload failed.');
-            product.image_urls = uploadResult.urls;
+            try {
+              const uploadBody = new FormData();
+              product.photos.forEach(photo => uploadBody.append('photos', photo));
+              const uploadResponse = await fetch('/api/products/upload', {method: 'POST', body: uploadBody});
+              const uploadResult = await uploadResponse.json();
+              if (!uploadResponse.ok) throw new Error(uploadResult.error || 'Photo upload failed.');
+              product.image_urls = uploadResult.urls;
+            } catch (err) {
+              photoUploadWarning = err.message || 'Photo upload failed.';
+            }
           }
           delete product.photos;
         }
@@ -1068,11 +1073,13 @@
           if (!(err instanceof TypeError) && navigator.onLine) throw err;
           queueBatch(products);
           clearProductEntries();
-          setProductBatchMessage(`${products.length} product${products.length === 1 ? '' : 's'} saved on this device. They will sync when you reconnect.`, 'text-amber-700');
+          const warning = photoUploadWarning ? ` Photos were skipped: ${photoUploadWarning}` : '';
+          setProductBatchMessage(`${products.length} product${products.length === 1 ? '' : 's'} saved on this device. They will sync when you reconnect.${warning}`, 'text-amber-700');
           return;
         }
         clearProductEntries();
-        setProductBatchMessage(currentUser.role === 'owner' ? `${products.length} products published.` : `${products.length} products submitted for approval.`, 'text-green-700');
+        const successMessage = currentUser.role === 'owner' ? `${products.length} products published.` : `${products.length} products submitted for approval.`;
+        setProductBatchMessage(photoUploadWarning ? `${successMessage} Photos were skipped: ${photoUploadWarning}` : successMessage, photoUploadWarning ? 'text-amber-700' : 'text-green-700');
         await loadProducts();
       } catch (err) { setProductBatchMessage(err.message, 'text-red-600'); }
       finally { submitButton.disabled = false; }

@@ -1,6 +1,8 @@
 import json
 import os
 import unittest
+from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import create_app
@@ -221,6 +223,47 @@ class StaffApiTests(unittest.TestCase):
         self.assertEqual(duplicate.status_code, 200)
         self.assertEqual(duplicate.get_json()["duplicate"], True)
         self.assertEqual(len(self.tables["Submissions"]), 1)
+
+    def test_staff_photo_upload_uses_configured_shared_drive_folder(self):
+        self._login()
+
+        class DriveResponse:
+            ok = True
+            status_code = 200
+
+            def __init__(self, file_id="photo-1"):
+                self.file_id = file_id
+
+            def json(self):
+                return {"id": self.file_id}
+
+        with patch.dict(os.environ, {"GOOGLE_DRIVE_UPLOAD_FOLDER_ID": "shared-folder"}), \
+                patch("app.products.routes._drive_credentials", return_value=SimpleNamespace(token="token")), \
+                patch("app.products.routes.requests.post", side_effect=[DriveResponse(), DriveResponse()]) as drive_post:
+            response = self.client.post(
+                "/api/products/upload",
+                data={"photos": (BytesIO(b"image data"), "dress.jpg", "image/jpeg")},
+                content_type="multipart/form-data",
+            )
+
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        self.assertEqual(response.get_json()["urls"], ["https://drive.google.com/uc?export=view&id=photo-1"])
+        self.assertEqual(drive_post.call_count, 2)
+        self.assertEqual(drive_post.call_args_list[0].kwargs["params"]["supportsAllDrives"], "true")
+        self.assertEqual(drive_post.call_args_list[1].kwargs["params"]["supportsAllDrives"], "true")
+
+    def test_photo_upload_reports_missing_shared_drive_folder(self):
+        self._login()
+        with patch.dict(os.environ, {"GOOGLE_DRIVE_UPLOAD_FOLDER_ID": ""}), \
+                patch("app.products.routes._drive_credentials", return_value=SimpleNamespace(token="token")):
+            response = self.client.post(
+                "/api/products/upload",
+                data={"photos": (BytesIO(b"image data"), "dress.jpg", "image/jpeg")},
+                content_type="multipart/form-data",
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("GOOGLE_DRIVE_UPLOAD_FOLDER_ID", response.get_json()["error"])
 
     def test_customer_cannot_use_staff_management_api(self):
         with self.client.session_transaction() as browser_session:
