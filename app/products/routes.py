@@ -1,323 +1,249 @@
-"""Google Sheets-backed product catalog API."""
-import json
-import os
-import secrets
-import uuid
+from flask import Blueprint, jsonify, request
 
-import requests
-from flask import Blueprint, current_app, jsonify, request, session
-from google.auth.transport.requests import Request as GoogleAuthRequest
-from google.oauth2.service_account import Credentials
-from werkzeug.utils import secure_filename
-
-from app.sheets_db import append_record, list_records
+from app.models import Category, DiscountRule, Product, ProductVariant
 
 products_bp = Blueprint("products", __name__, url_prefix="/api/products")
-MAX_BATCH_SIZE = 50
-MAX_PHOTO_BYTES = 5 * 1024 * 1024
-MAX_PHOTOS_PER_PRODUCT = 5
-ALLOWED_PHOTO_TYPES = {
-    "image/jpeg": {"jpg", "jpeg"},
-    "image/png": {"png"},
-    "image/webp": {"webp"},
-    "image/gif": {"gif"},
-}
-PRODUCT_HEADERS = [
-    "id", "name", "sku", "barcode", "category", "price", "size", "colour",
-    "age_range", "stock_qty", "description", "photo_urls", "sale_amount",
-    "is_active", "created_at",
-]
 
 
-def _staff_required():
-    return bool(session.get("authenticated") and session.get("staff_role") in {"STAFF", "OWNER"})
-
-
-def _owner_required():
-    return bool(session.get("authenticated") and session.get("staff_role") == "OWNER")
-
-
-def _clean_text(value):
-    return str(value or "").strip()
-
-
-def _float(value, field="price", allow_zero=True):
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{field} must be a number")
-    if number < 0 and allow_zero:
-        raise ValueError(f"{field} cannot be negative")
-    if number <= 0 and not allow_zero:
-        raise ValueError(f"{field} must be greater than zero")
-    return number
-
-
-def _normalize_product(data):
-    if not isinstance(data, dict):
-        raise ValueError("each product must be an object")
-    name = _clean_text(data.get("name"))
-    sku = _clean_text(data.get("sku") or data.get("barcode"))
-    if not name:
-        raise ValueError("product name is required")
-    if not sku:
-        raise ValueError("SKU or barcode is required")
-
-    price = _float(data.get("price", 0), "price", allow_zero=False)
-    stock_qty = int(_float(data.get("stock_qty", 0), "stock_qty"))
-    sale_amount = _float(data.get("sale_amount", 0), "sale_amount")
-
-    image_urls = data.get("image_urls") or data.get("photo_urls") or []
-    if isinstance(image_urls, str):
-        image_urls = [item.strip() for item in image_urls.split(",") if item.strip()]
-    if not isinstance(image_urls, list):
-        image_urls = []
-
+def _variant_to_dict(variant: ProductVariant):
     return {
-        "id": _clean_text(data.get("id")) or secrets.token_hex(8),
-        "name": name,
-        "sku": sku,
-        "barcode": _clean_text(data.get("barcode")) or sku,
-        "category": _clean_text(data.get("category")) or "General",
-        "price": price,
-        "size": _clean_text(data.get("size")),
-        "colour": _clean_text(data.get("colour")),
-        "age_range": _clean_text(data.get("age_range")),
-        "stock_qty": stock_qty,
-        "description": _clean_text(data.get("description")),
-        "photo_urls": json.dumps(image_urls),
-        "sale_amount": sale_amount,
-        "is_active": _clean_text(data.get("is_active") or "TRUE").upper(),
-        "created_at": _clean_text(data.get("created_at")),
+        "id": variant.id,
+        "sku": variant.sku,
+        "size": variant.size,
+        "colour": variant.colour,
+        "age_range": variant.age_range,
+        "price": float(variant.effective_price),
+        "available_stock": variant.available_stock,
     }
 
 
-def _drive_credentials():
-    raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-    if not raw:
-        raise RuntimeError("Google Drive uploads are not configured.")
-    info = json.loads(raw)
-    if isinstance(info.get("private_key"), str):
-        info["private_key"] = info["private_key"].replace("\\n", "\n")
-    credentials = Credentials.from_service_account_info(
-        info,
-        scopes=["https://www.googleapis.com/auth/drive"],
-    )
-    credentials.refresh(GoogleAuthRequest())
-    return credentials
-
-
-def _upload_photo_to_drive(photo, credentials):
-    original_name = secure_filename(photo.filename or "")
-    if not original_name:
-        raise ValueError("Photo filename is invalid.")
-
-    content_type = (photo.mimetype or "").lower()
-    extension = original_name.rsplit(".", 1)[-1].lower() if "." in original_name else ""
-    if content_type not in ALLOWED_PHOTO_TYPES or extension not in ALLOWED_PHOTO_TYPES[content_type]:
-        raise ValueError("Upload JPG, PNG, WEBP, or GIF product photos.")
-
-    content = photo.read(MAX_PHOTO_BYTES + 1)
-    if not content:
-        raise ValueError("The uploaded photo is empty.")
-    if len(content) > MAX_PHOTO_BYTES:
-        raise ValueError("Each product photo must be 5 MB or smaller.")
-
-    boundary = "bethel_" + uuid.uuid4().hex
-    metadata = {"name": f"{uuid.uuid4().hex}_{original_name}"}
-    folder_id = os.environ.get("GOOGLE_DRIVE_UPLOAD_FOLDER_ID", "").strip()
-    if folder_id:
-        metadata["parents"] = [folder_id]
-
-    body = (
-        f"--{boundary}\r\n"
-        "Content-Type: application/json; charset=UTF-8\r\n\r\n"
-        + json.dumps(metadata)
-        + f"\r\n--{boundary}\r\n"
-        f"Content-Type: {content_type}\r\n\r\n"
-    ).encode("utf-8") + content + f"\r\n--{boundary}--".encode("utf-8")
-
-    response = requests.post(
-        "https://www.googleapis.com/upload/drive/v3/files",
-        params={"uploadType": "multipart", "fields": "id"},
-        headers={
-            "Authorization": f"Bearer {credentials.token}",
-            "Content-Type": f"multipart/related; boundary={boundary}",
-        },
-        data=body,
-        timeout=25,
-    )
-    if not response.ok:
-        current_app.logger.error("Google Drive photo upload failed: %s", response.status_code)
-        raise RuntimeError("Photo storage service could not save the image.")
-
-    file_id = response.json().get("id")
-    if not file_id:
-        raise RuntimeError("Photo storage service returned no file ID.")
-
-    permission_response = requests.post(
-        f"https://www.googleapis.com/drive/v3/files/{file_id}/permissions",
-        params={"fields": "id"},
-        headers={"Authorization": f"Bearer {credentials.token}"},
-        json={"type": "anyone", "role": "reader"},
-        timeout=15,
-    )
-    if not permission_response.ok:
-        current_app.logger.error("Google Drive photo permission setup failed: %s", permission_response.status_code)
-        raise RuntimeError("Photo was stored but could not be made visible to the shop.")
-
-    return f"https://drive.google.com/uc?export=view&id={file_id}"
-
-
-@products_bp.post("/upload", strict_slashes=False)
-def upload_product_photo():
-    if not _staff_required():
-        return jsonify({"error": "Staff login required to upload product photos."}), 401
-
-    photos = [photo for photo in request.files.getlist("photos") if photo and photo.filename]
-    if not photos:
-        return jsonify({"error": "Select at least one product photo."}), 400
-    if len(photos) > MAX_PHOTOS_PER_PRODUCT:
-        return jsonify({"error": f"Upload no more than {MAX_PHOTOS_PER_PRODUCT} photos per product."}), 400
-
-    try:
-        credentials = _drive_credentials()
-        urls = [_upload_photo_to_drive(photo, credentials) for photo in photos]
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    except (RuntimeError, requests.RequestException, json.JSONDecodeError) as exc:
-        current_app.logger.warning("Product photo upload failed: %s", exc)
-        return jsonify({"error": str(exc) if isinstance(exc, RuntimeError) else "Photo storage is temporarily unavailable."}), 503
-
-    return jsonify({"urls": urls, "url": urls[0]}), 201
-
-
-def _product_response(row):
-    try:
-        photo_urls = json.loads(row.get("photo_urls") or "[]")
-    except (TypeError, json.JSONDecodeError):
-        photo_urls = []
-    if not isinstance(photo_urls, list):
-        photo_urls = []
-
-    price = float(row.get("price") or 0)
-    sale_amount = float(row.get("sale_amount") or 0)
-    stock_qty = int(float(row.get("stock_qty") or 0))
+def _product_to_dict(product: Product):
+    """Shape compatible with both the new API and the existing frontend."""
+    variants = product.variants or []
+    primary = variants[0] if variants else None
     return {
-        "id": row.get("id") or str(row.get("_row_number", "")),
-        "name": row.get("name", ""),
-        "sku": row.get("sku", ""),
-        "barcode": row.get("barcode", "") or row.get("sku", ""),
-        "category": row.get("category", "General") or "General",
-        "price": price,
-        "size": row.get("size", ""),
-        "colour": row.get("colour", ""),
-        "age_range": row.get("age_range", ""),
-        "stock_qty": stock_qty,
-        "available_stock": stock_qty,
-        "description": row.get("description", ""),
-        "images": photo_urls,
-        "photo_urls": photo_urls,
-        "sale_amount": sale_amount,
-        "on_sale": sale_amount > 0,
-        "is_active": str(row.get("is_active", "TRUE")).upper() not in {"FALSE", "0", "NO"},
+        "id": product.id,
+        "name": product.name,
+        "description": product.description or "",
+        "category": product.category.name if product.category else None,
+        "base_price": float(product.base_price),
+        "price": float(primary.effective_price) if primary else float(product.base_price),
+        "sku": primary.sku if primary else None,
+        "size": primary.size if primary else None,
+        "colour": primary.colour if primary else None,
+        "age_range": primary.age_range if primary else None,
+        "available_stock": primary.available_stock if primary else 0,
+        "stock_qty": primary.available_stock if primary else 0,
+        "is_active": product.is_active,
+        "on_sale": False,
+        "images": [img.url for img in product.images],
+        "photo_urls": [img.url for img in product.images],
+        "rating": {"average": 0, "count": 0},
+        "variants": [_variant_to_dict(v) for v in variants],
     }
 
 
-@products_bp.get("", strict_slashes=False)
+@products_bp.route("", methods=["GET"])
 def list_products():
-    try:
-        rows = list_records("Products")
-    except Exception:
-        rows = []
+    """
+    Public, read-only catalog listing. Supports the filter/search/sort
+    behaviour described in the spec. This route is intentionally
+    unauthenticated (anyone can browse) - only cart/checkout require login.
+    """
+    query = Product.query.filter_by(is_active=True)
 
-    search = _clean_text(request.args.get("q")).lower()
-    category = _clean_text(request.args.get("category"))
-    sort = _clean_text(request.args.get("sort", "newest")).lower()
-    products = []
-    for row in rows:
-        product = _product_response(row)
-        if not product["is_active"]:
-            continue
-        if search and search not in product["name"].lower() and search not in product["sku"].lower():
-            continue
-        if category and category.lower() != product["category"].lower():
-            continue
-        products.append(product)
+    category_name = request.args.get("category")
+    if category_name:
+        query = query.join(Category).filter(Category.name == category_name)
 
+    keyword = request.args.get("q")
+    if keyword:
+        like_pattern = f"%{keyword}%"
+        # .ilike() is parameterized by SQLAlchemy - the keyword is bound as
+        # data, never concatenated into the SQL string.
+        query = query.filter(Product.name.ilike(like_pattern))
+
+    min_price = request.args.get("min_price", type=float)
+    max_price = request.args.get("max_price", type=float)
+    if min_price is not None:
+        query = query.filter(Product.base_price >= min_price)
+    if max_price is not None:
+        query = query.filter(Product.base_price <= max_price)
+
+    sort = request.args.get("sort", "newest")
     if sort == "price_low_high":
-        products.sort(key=lambda item: item["price"])
+        query = query.order_by(Product.base_price.asc())
     elif sort == "price_high_low":
-        products.sort(key=lambda item: item["price"], reverse=True)
-    elif sort == "name":
-        products.sort(key=lambda item: item["name"].lower())
+        query = query.order_by(Product.base_price.desc())
     else:
-        products.sort(key=lambda item: item["name"].lower())
-    return jsonify(products), 200
+        query = query.order_by(Product.created_at.desc())
+
+    products = query.limit(60).all()
+    return jsonify([_product_to_dict(p) for p in products]), 200
 
 
-@products_bp.post("", strict_slashes=False)
-def create_product():
-    if not _owner_required():
-        return jsonify({"error": "Owner access required."}), 403
-    try:
-        product = _normalize_product(request.get_json(silent=True) or {})
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-
-    rows = list_records("Products")
-    sku = product["sku"].lower()
-    if any(str(row.get("sku", "")).strip().lower() == sku for row in rows):
-        return jsonify({"error": "A product with this SKU already exists."}), 409
-
-    append_record("Products", product, PRODUCT_HEADERS)
-    return jsonify({"success": True, "product": product}), 201
+@products_bp.route("/<int:product_id>", methods=["GET"])
+def get_product(product_id):
+    product = Product.query.get_or_404(product_id)
+    return jsonify(_product_to_dict(product)), 200
 
 
-@products_bp.post("/batch", strict_slashes=False)
-def create_product_batch():
-    if not _owner_required():
-        return jsonify({"error": "Owner access required."}), 403
+@products_bp.route("/on-sale", methods=["GET"])
+def list_on_sale():
+    """Surfaces items covered by an active discount rule (Section 7)."""
+    from datetime import datetime
+    now = datetime.utcnow()
+    active_rules = DiscountRule.query.filter(
+        DiscountRule.is_active.is_(True)
+    ).filter(
+        (DiscountRule.start_date.is_(None)) | (DiscountRule.start_date <= now)
+    ).filter(
+        (DiscountRule.end_date.is_(None)) | (DiscountRule.end_date >= now)
+    ).all()
 
-    data = request.get_json(silent=True) or {}
-    items = data.get("products")
-    if not isinstance(items, list) or not items:
-        return jsonify({"error": "products must be a non-empty list"}), 400
-    if len(items) > MAX_BATCH_SIZE:
-        return jsonify({"error": f"a batch can contain at most {MAX_BATCH_SIZE} products"}), 400
+    category_ids = {r.category_id for r in active_rules if r.category_id}
+    if category_ids:
+        products = Product.query.filter(Product.category_id.in_(category_ids)).all()
+    else:
+        # A rule with no category = store-wide, so include everything active
+        products = Product.query.filter_by(is_active=True).all() if active_rules else []
 
-    try:
-        products = [_normalize_product(item) for item in items]
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-
-    skus = [item["sku"].lower() for item in products]
-    if len(set(skus)) != len(skus):
-        return jsonify({"error": "Each product in the batch must have a unique SKU."}), 400
-
-    existing = list_records("Products")
-    existing_skus = {str(row.get("sku", "")).strip().lower() for row in existing}
-    duplicates = sorted(set(skus).intersection(existing_skus))
-    if duplicates:
-        return jsonify({"error": f"SKU already exists: {duplicates[0]}"}), 409
-
-    for product in products:
-        append_record("Products", product, PRODUCT_HEADERS)
-    return jsonify({"success": True, "created": len(products), "ids": [item["id"] for item in products]}), 201
+    return jsonify([_product_to_dict(p) for p in products]), 200
 
 
-@products_bp.get("/lookup", strict_slashes=False)
+# ---------------------------------------------------------------------------
+# Compatibility / operational endpoints expected by the frontend
+# ---------------------------------------------------------------------------
+
+from flask_login import current_user
+from app.decorators import role_required, log_audit_event
+from app.extensions import db, limiter
+from app.models import UserRole, ProductImage, StockLedgerEntry
+
+
+@products_bp.route("/lookup", methods=["GET"])
+@role_required(UserRole.STAFF, UserRole.OWNER)
 def lookup_product():
-    if not _staff_required():
-        return jsonify({"error": "Login required."}), 401
-    code = _clean_text(request.args.get("code") or request.args.get("barcode") or request.args.get("sku"))
-    if not code:
-        return jsonify({"error": "Barcode or SKU is required."}), 400
+    """Barcode / SKU lookup for POS and stock operations."""
+    q = (request.args.get("q") or request.args.get("sku") or request.args.get("barcode") or "").strip()
+    if not q:
+        return jsonify({"error": "q, sku or barcode is required"}), 400
+    variant = ProductVariant.query.filter(
+        (ProductVariant.sku == q)
+    ).first()
+    if not variant:
+        return jsonify({"error": "not found"}), 404
+    return jsonify({
+        "product": _product_to_dict(variant.product),
+        "variant": _variant_to_dict(variant),
+    }), 200
 
-    for row in list_records("Products"):
-        if code.lower() in {
-            str(row.get("barcode", "")).strip().lower(),
-            str(row.get("sku", "")).strip().lower(),
-        }:
-            return jsonify(_product_response(row)), 200
-    return jsonify({"error": "No product matches that barcode or SKU."}), 404
+
+@products_bp.route("/batch", methods=["POST"])
+@role_required(UserRole.STAFF, UserRole.OWNER)
+@limiter.limit("20 per minute")
+def batch_create_products():
+    """
+    Create multiple products + variants in one request.
+    Expected body: { "products": [ { name, description, category, price, sku, size, colour, age_range, stock_qty }, ... ] }
+    """
+    data = request.get_json(silent=True) or {}
+    items = data.get("products") or data.get("items") or []
+    if not items:
+        return jsonify({"error": "products array is required"}), 400
+    if len(items) > 50:
+        return jsonify({"error": "maximum 50 products per batch"}), 400
+
+    created = []
+    for item in items:
+        name = (item.get("name") or "").strip()
+        if not name:
+            continue
+        sku = (item.get("sku") or "").strip()
+        if not sku:
+            return jsonify({"error": f"SKU is required for product '{name}'"}), 400
+        if ProductVariant.query.filter_by(sku=sku).first():
+            return jsonify({"error": f"SKU '{sku}' already exists"}), 409
+
+        category_name = (item.get("category") or "Uncategorized").strip()
+        category = Category.query.filter_by(name=category_name).first()
+        if not category:
+            category = Category(name=category_name, variant_schema={"size": True, "colour": True, "age_range": True})
+            db.session.add(category)
+            db.session.flush()
+
+        try:
+            price = float(item.get("price") or item.get("base_price") or 0)
+        except (TypeError, ValueError):
+            price = 0
+
+        product = Product(
+            category_id=category.id,
+            name=name,
+            description=item.get("description") or "",
+            base_price=price,
+            is_active=True,
+        )
+        db.session.add(product)
+        db.session.flush()
+
+        variant = ProductVariant(
+            product_id=product.id,
+            sku=sku,
+            size=item.get("size"),
+            colour=item.get("colour"),
+            age_range=item.get("age_range"),
+        )
+        db.session.add(variant)
+        db.session.flush()
+
+        stock_qty = int(item.get("stock_qty") or item.get("available_stock") or 0)
+        if stock_qty > 0:
+            db.session.add(StockLedgerEntry(
+                variant_id=variant.id,
+                quantity_change=stock_qty,
+                reason="restock",
+                reference_type="batch_create",
+                staff_user_id=current_user.id,
+                notes="Initial stock from batch create",
+            ))
+
+        created.append({"product_id": product.id, "variant_id": variant.id, "sku": sku})
+
+    db.session.commit()
+    log_audit_event(action="products_batch_created", details={"count": len(created)})
+    return jsonify({"message": "batch saved", "created": created}), 201
+
+
+@products_bp.route("/upload", methods=["POST"])
+@role_required(UserRole.STAFF, UserRole.OWNER)
+@limiter.limit("30 per minute")
+def upload_product_image():
+    """
+    Accepts multipart image upload or a URL.
+    For production, store files in object storage (S3/R2) instead of local disk.
+    """
+    data = request.get_json(silent=True) or {}
+    product_id = data.get("product_id") or request.form.get("product_id")
+    url = data.get("url") or request.form.get("url")
+
+    if not product_id:
+        return jsonify({"error": "product_id is required"}), 400
+    product = Product.query.get(product_id)
+    if not product:
+        return jsonify({"error": "product not found"}), 404
+
+    if not url:
+        # File upload path – in real production push to object storage
+        f = request.files.get("file") or request.files.get("image")
+        if not f:
+            return jsonify({"error": "url or file is required"}), 400
+        # Placeholder: return a note; do not write arbitrary files to disk in serverless
+        return jsonify({
+            "error": "file upload to object storage not yet configured – pass a public url instead"
+        }), 501
+
+    img = ProductImage(product_id=product.id, url=url, is_primary=not product.images)
+    db.session.add(img)
+    db.session.commit()
+    return jsonify({"message": "image added", "url": url}), 201
