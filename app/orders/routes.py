@@ -3,10 +3,10 @@ from datetime import datetime, timedelta
 from flask import Blueprint, current_app, jsonify, request, session
 from flask_login import current_user, login_required
 
-from app.decorators import login_required_json, log_audit_event, owns_order_or_staff, role_required
+from app.decorators import log_audit_event, owns_order_or_staff, role_required
 from app.extensions import db
 from app.models import (
-    Address, DeliveryCallLog, Order, OrderItem, OrderStatus, ProductVariant, SalesChannel,
+    Address, DeliveryCallLog, Order, OrderItem, OrderStatus, ProductVariant,
     ReservationStatus, ReturnRequest, ReturnStatus, ShipmentStage,
     ShipmentUpdate, StockLedgerEntry, StockReservation, UserRole,
 )
@@ -26,56 +26,11 @@ def _calculate_transport_charge(address: Address) -> float:
     country = (address.country or "").strip().lower()
     if country == "kenya":
         return 25000.0  # flat cross-border fee - tune as needed
-    location = (address.details or "").lower()
-    if "lira" in location:
-        return 0.0
+    # crude Kampala-vs-upcountry heuristic on the free-text details field;
+    # replace with a proper zone lookup (e.g. district field) in production
+    if "kampala" in (address.details or "").lower():
+        return 5000.0
     return 15000.0
-
-
-@orders_bp.route("/addresses", methods=["GET"])
-@login_required_json
-def list_addresses():
-    return jsonify([{
-        "id": address.id,
-        "label": address.label,
-        "details": address.details,
-        "country": address.country,
-        "is_default": address.is_default,
-    } for address in Address.query.filter_by(user_id=current_user.id).order_by(Address.id.desc()).all()]), 200
-
-
-@orders_bp.route("/addresses", methods=["POST"])
-@login_required_json
-def create_address():
-    data = request.get_json(silent=True) or {}
-    details = (data.get("details") or "").strip()
-    country = (data.get("country") or "Uganda").strip()
-    if not details:
-        return jsonify({"error": "shipping location is required"}), 400
-    address = Address(
-        user_id=current_user.id,
-        label=(data.get("label") or "Delivery").strip(),
-        details=details,
-        country=country,
-        is_default=not Address.query.filter_by(user_id=current_user.id).first(),
-    )
-    db.session.add(address)
-    db.session.commit()
-    return jsonify({"id": address.id, "details": address.details, "country": address.country}), 201
-
-
-@orders_bp.route("/transport-preview", methods=["POST"])
-@login_required_json
-def transport_preview():
-    data = request.get_json(silent=True) or {}
-    details = (data.get("details") or "").strip()
-    country = (data.get("country") or "Uganda").strip()
-    if not details:
-        return jsonify({"error": "shipping location is required"}), 400
-    return jsonify({
-        "transport_charge": _calculate_transport_charge(Address(details=details, country=country)),
-        "message": "Lira delivery is free; locations outside Lira include transport charges.",
-    }), 200
 
 
 @orders_bp.route("/checkout", methods=["POST"])
@@ -99,7 +54,7 @@ def checkout():
             # saved address, never someone else's by guessing an ID.
             return jsonify({"error": "invalid address"}), 400
 
-    order = Order(client_id=current_user.id, delivery_address_id=address_id, sales_channel=SalesChannel.ONLINE)
+    order = Order(client_id=current_user.id, delivery_address_id=address_id)
     db.session.add(order)
     db.session.flush()  # get order.id before commit
 
@@ -172,10 +127,6 @@ def get_order(order_id):
         "is_imported": order.is_imported,
         "items": [{
             "variant_id": i.variant_id,
-            "product_name": i.variant.product.name,
-            "sku": i.variant.sku,
-            "size": i.variant.size,
-            "colour": i.variant.colour,
             "quantity": i.quantity,
             "unit_price": float(i.unit_price),
         } for i in order.items],
@@ -201,17 +152,10 @@ def my_orders():
         "status": o.status.value,
         "total": float(o.total),
         "created_at": o.created_at.isoformat(),
-        "payments": [{
-            "method": payment.method.value,
-            "status": payment.status.value,
-            "transaction_id": payment.provider_reference,
-            "amount": float(payment.amount),
-        } for payment in o.payments],
     } for o in orders]), 200
 
 
 _ALLOWED_STATUS_TRANSITIONS = {
-    OrderStatus.PENDING_PAYMENT: {OrderStatus.CANCELLED},
     OrderStatus.PAID: {OrderStatus.PROCESSING, OrderStatus.CANCELLED},
     OrderStatus.PROCESSING: {OrderStatus.PACKED, OrderStatus.CANCELLED},
     OrderStatus.PACKED: {OrderStatus.OUT_FOR_DELIVERY, OrderStatus.CANCELLED},
@@ -360,3 +304,62 @@ def review_return(return_id):
         details={"approved": approve, "packaging_ok": packaging_ok, "item_ok": item_ok},
     )
     return jsonify({"message": "return reviewed", "approved": approve}), 200
+
+
+@orders_bp.route("/transport-preview", methods=["POST"])
+@login_required
+def transport_preview():
+    """Preview transport cost before placing the order."""
+    data = request.get_json(silent=True) or {}
+    address_id = data.get("address_id")
+    address = None
+    if address_id:
+        address = Address.query.get(address_id)
+        if not address or address.user_id != current_user.id:
+            return jsonify({"error": "invalid address"}), 400
+    else:
+        # Allow ad-hoc location text for preview
+        details = (data.get("details") or data.get("location") or "").strip()
+        country = (data.get("country") or "Uganda").strip()
+        if details:
+            address = Address(user_id=current_user.id, details=details, country=country)
+
+    charge = _calculate_transport_charge(address)
+    return jsonify({
+        "transport_charge": charge,
+        "currency": "UGX",
+    }), 200
+
+
+@orders_bp.route("/addresses", methods=["GET", "POST"])
+@login_required
+def manage_addresses():
+    if request.method == "GET":
+        addrs = Address.query.filter_by(user_id=current_user.id).all()
+        return jsonify([
+            {
+                "id": a.id,
+                "label": a.label,
+                "details": a.details,
+                "country": a.country,
+                "is_default": a.is_default,
+            }
+            for a in addrs
+        ]), 200
+
+    data = request.get_json(silent=True) or {}
+    details = (data.get("details") or "").strip()
+    if not details:
+        return jsonify({"error": "details is required"}), 400
+    addr = Address(
+        user_id=current_user.id,
+        label=data.get("label") or "Home",
+        details=details,
+        country=data.get("country") or "Uganda",
+        is_default=bool(data.get("is_default")),
+    )
+    if addr.is_default:
+        Address.query.filter_by(user_id=current_user.id, is_default=True).update({"is_default": False})
+    db.session.add(addr)
+    db.session.commit()
+    return jsonify({"message": "address saved", "id": addr.id}), 201
